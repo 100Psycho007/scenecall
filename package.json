@@ -2,8 +2,8 @@
   "name": "scenecall",
   "version": "1.0.0",
   "type": "module",
-  "description": "SceneCall: Cross-Platform Film-Production Messenger, Video Calling, and Recording Platform",
-  "main": "server/dist/index.js",
+  "description": "SceneCall: Cross-Platform Film-Production Messenger, Video Calling, and Recording Platform for Windows, iOS, and Android",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
@@ -12,9 +12,35 @@
     "build:server": "tsc -p server/tsconfig.json",
     "build": "npm run build:client && npm run build:server",
     "test": "vitest run",
-    "start": "tsx server/index.ts"
+    "start": "tsx server/index.ts",
+    "desktop": "electron .",
+    "desktop:build": "electron-builder --win --dir",
+    "mobile:sync": "npm run build:client && npx cap sync",
+    "mobile:open:android": "npx cap open android",
+    "mobile:open:ios": "npx cap open ios",
+    "mobile:build:android": "cd android && gradlew.bat assembleDebug"
+  },
+  "build": {
+    "appId": "com.scenecall.desktop",
+    "productName": "SceneCall",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ]
   },
   "dependencies": {
+    "@capacitor/android": "^7.0.1",
+    "@capacitor/cli": "^7.0.1",
+    "@capacitor/core": "^7.0.1",
+    "@capacitor/ios": "^7.0.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
@@ -37,6 +63,8 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.2",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
     "postcss": "^8.5.2",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.19.2",
