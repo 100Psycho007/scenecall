@@ -11,9 +11,12 @@ import {
   Radio, 
   Wifi, 
   Minimize2,
-  Clapperboard
+  Clapperboard,
+  Disc,
+  Download
 } from 'lucide-react';
 import { Participant, SlateMetadata } from '../../../shared/types.js';
+import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
 
 interface OneToOneCallModalProps {
   remoteParticipant: Participant;
@@ -44,7 +47,10 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
   const [isAudioMuted, setIsAudioMuted] = useState(localParticipant.isAudioMuted);
   const [isVideoMuted, setIsVideoMuted] = useState(localParticipant.isVideoMuted);
   const [pipPosition, setPipPosition] = useState<'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'>('top-right');
+  const [isCallerRecording, setIsCallerRecording] = useState(false);
+  const [callerRecordingDownloadUrl, setCallerRecordingDownloadUrl] = useState<string | null>(null);
 
+  const audioRecorderRef = useRef<MultiTrackAudioRecorder | null>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
 
@@ -84,6 +90,36 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
   const handleVideoToggle = () => {
     const muted = onToggleVideo();
     setIsVideoMuted(muted);
+  };
+
+  const handleToggleAudioRecording = async () => {
+    if (isCallerRecording) {
+      if (audioRecorderRef.current) {
+        const { url } = await audioRecorderRef.current.stopRecording();
+        setCallerRecordingDownloadUrl(url);
+        setIsCallerRecording(false);
+      }
+    } else {
+      if (localStream) {
+        const recorder = new MultiTrackAudioRecorder({
+          sampleRate: 48000,
+          audioBitsPerSecond: 192000
+        });
+
+        const remoteMap = new Map<string, MediaStream>();
+        if (remoteStream) {
+          remoteMap.set(remoteParticipant.id, remoteStream);
+        }
+
+        recorder.initializeMixer(localStream, remoteMap);
+        const started = recorder.startRecording();
+        if (started) {
+          audioRecorderRef.current = recorder;
+          setIsCallerRecording(true);
+          setCallerRecordingDownloadUrl(null);
+        }
+      }
+    }
   };
 
   const cyclePipPosition = () => {
@@ -236,6 +272,31 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
           >
             {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
+
+          {/* High-Fidelity Call Audio Recorder (Both Me & Remote) */}
+          <button
+            onClick={handleToggleAudioRecording}
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 ${
+              isCallerRecording 
+                ? 'bg-red-600 text-white animate-pulse shadow-lg ring-2 ring-red-400' 
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+            title={isCallerRecording ? "Stop Recording Call Audio" : "Record Both Sides of Call Audio (High Quality)"}
+          >
+            <Disc className="w-5 h-5" />
+          </button>
+
+          {/* Download Recorded Audio File if Available */}
+          {callerRecordingDownloadUrl && (
+            <a
+              href={callerRecordingDownloadUrl}
+              download={`scenecall-audio-${Date.now()}.webm`}
+              className="w-12 h-12 rounded-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white flex items-center justify-center shadow-lg transition-all"
+              title="Save Recorded Audio (High Quality Opus)"
+            >
+              <Download className="w-5 h-5" />
+            </a>
+          )}
 
           {/* Speaker Toggle */}
           <button

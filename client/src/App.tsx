@@ -3,6 +3,7 @@ import { Sidebar } from './components/messenger/Sidebar.js';
 import { ChatArea } from './components/chat/ChatArea.js';
 import { OneToOneCallModal } from './components/call/OneToOneCallModal.js';
 import { GroupCallModal } from './components/call/GroupCallModal.js';
+import { IncomingCallModal } from './components/call/IncomingCallModal.js';
 import { DirectorConsole } from './components/director/DirectorConsole.js';
 import { WebRTCManager } from './webrtc/WebRTCManager.js';
 import { 
@@ -30,6 +31,7 @@ export const App: React.FC = () => {
 
   // Calling states
   const [activeCallType, setActiveCallType] = useState<'none' | 'one-to-one' | 'group'>('none');
+  const [incomingCaller, setIncomingCaller] = useState<Participant | null>(null);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
@@ -259,6 +261,19 @@ export const App: React.FC = () => {
         onSendMessage={handleSendMessage}
         onStartCall={handleStartCall}
       />
+
+      {/* Incoming Call Screen (WhatsApp Ringing Interface) */}
+      {incomingCaller && (
+        <IncomingCallModal
+          caller={incomingCaller}
+          isVideo={true}
+          onAccept={() => {
+            setIncomingCaller(null);
+            setActiveCallType('one-to-one');
+          }}
+          onDecline={() => setIncomingCaller(null)}
+        />
+      )}
 
       {/* 1-to-1 Video Call Screen (WhatsApp Calling Experience) */}
       {activeCallType === 'one-to-one' && (

@@ -1,12 +1,22 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { resolve } from 'path';
 
 export default defineConfig({
   plugins: [react()],
   root: 'client',
+  build: {
+    outDir: '../dist',
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'client/index.html'),
+        incoming: resolve(__dirname, 'client/incoming.html')
+      }
+    }
+  },
   server: {
     port: 3000,
-    host: true, // Listen on all network interfaces for testing from mobile devices
+    host: true,
     proxy: {
       '/api': 'http://localhost:3001',
       '/ws': {
@@ -14,8 +24,5 @@ export default defineConfig({
         ws: true
       }
     }
-  },
-  build: {
-    outDir: '../dist'
   }
 });
