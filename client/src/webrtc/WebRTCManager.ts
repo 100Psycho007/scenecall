@@ -373,11 +373,9 @@ export class WebRTCManager {
       case 'participants-list': {
         const participants: Participant[] = msg.data.participants;
         this.events.onParticipantsUpdated(participants);
-        // Initiate peer connections to every on-camera participant we aren't connected to yet
+        // Connect deterministically to every on-camera participant (zero glare)
         for (const p of participants) {
-          if (p.id !== this.currentParticipant.id && !p.isObserver && !this.peerConnections.has(p.id)) {
-            await this.createPeerConnection(p.id, true, this.currentParticipant.isObserver);
-          }
+          await this.ensureConnectionWith(p);
         }
         break;
       }
@@ -386,15 +384,32 @@ export class WebRTCManager {
         const newParticipant: Participant = msg.data.participant;
         if (newParticipant.id !== this.currentParticipant.id) {
           this.events.onParticipantJoined?.(newParticipant);
-          if (!newParticipant.isObserver) {
-            if (this.currentParticipant.isObserver) {
-              // Invisible Director/Observer initiates a recvonly offer so the new Actor streams to them
-              await this.createPeerConnection(newParticipant.id, true, true);
-            } else if (!this.peerConnections.has(newParticipant.id)) {
-              // On-camera peer waits for the newcomer's offer
-              await this.createPeerConnection(newParticipant.id, false, false);
-            }
+          await this.ensureConnectionWith(newParticipant);
+        }
+        break;
+      }
+
+      case 'visibility-changed': {
+        const { targetParticipantId, isObserver, participants } = msg.data || {};
+        if (targetParticipantId === this.currentParticipant.id) {
+          this.currentParticipant.isObserver = Boolean(isObserver);
+          // Reset all peer connections cleanly for new sendrecv/recvonly direction
+          for (const peerId of Array.from(this.peerConnections.keys())) {
+            this.closePeerConnection(peerId);
           }
+          for (const p of (participants || []) as Participant[]) {
+            await this.ensureConnectionWith(p);
+          }
+        } else {
+          // Reset connection with the Director whose visibility changed
+          this.closePeerConnection(targetParticipantId);
+          const target = ((participants || []) as Participant[]).find(p => p.id === targetParticipantId);
+          if (target && !target.isObserver) {
+            await this.ensureConnectionWith(target);
+          }
+        }
+        if (participants) {
+          this.events.onParticipantsUpdated(participants);
         }
         break;
       }
@@ -412,26 +427,20 @@ export class WebRTCManager {
           const wasObserver = this.currentParticipant.isObserver;
           this.currentParticipant.role = newRole;
           this.currentParticipant.isObserver = Boolean(isObserver);
-          // If visibility changed, renegotiate cleanly with all on-camera peers
           if (wasObserver !== this.currentParticipant.isObserver) {
             for (const peerId of Array.from(this.peerConnections.keys())) {
               this.closePeerConnection(peerId);
             }
             for (const p of (participants || []) as Participant[]) {
-              if (p.id !== this.currentParticipant.id && !p.isObserver) {
-                await this.createPeerConnection(p.id, true, this.currentParticipant.isObserver);
-              }
+              await this.ensureConnectionWith(p);
             }
           }
-        } else if (isObserver) {
-          // Target became invisible: close their remote stream on actors' screens
-          if (!this.currentParticipant.isObserver) {
-            this.closePeerConnection(targetParticipantId);
-          }
         } else {
-          // Target became on-camera: connect to receive their video
-          if (!this.peerConnections.has(targetParticipantId)) {
-            await this.createPeerConnection(targetParticipantId, true, this.currentParticipant.isObserver);
+          // Reset and reconnect deterministically if visibility changed
+          this.closePeerConnection(targetParticipantId);
+          const target = ((participants || []) as Participant[]).find(p => p.id === targetParticipantId);
+          if (target && !target.isObserver) {
+            await this.ensureConnectionWith(target);
           }
         }
         this.events.onRoleChanged?.({ targetParticipantId, newRole, isObserver, participants: participants || [] });
@@ -540,6 +549,32 @@ export class WebRTCManager {
         this.events.onChatMessage(msg.data);
         break;
       }
+    }
+  }
+
+  /**
+   * Deterministic glare-free mesh connection rule:
+   * - Never connect to self or to an invisible observer.
+   * - If I am an invisible observer: I initiate a recvonly offer.
+   * - If both peers are on-camera: ONLY the peer with the lexicographically greater ID initiates.
+   */
+  private async ensureConnectionWith(peer: Participant) {
+    if (!peer || peer.id === this.currentParticipant.id || peer.isObserver) {
+      return;
+    }
+    const existing = this.peerConnections.get(peer.id);
+    if (existing && existing.connectionState !== 'failed' && existing.connectionState !== 'closed') {
+      return;
+    }
+
+    if (this.currentParticipant.isObserver) {
+      await this.createPeerConnection(peer.id, true, true);
+    } else {
+      const iAmInitiator = this.currentParticipant.id > peer.id;
+      if (iAmInitiator) {
+        await this.createPeerConnection(peer.id, true, false);
+      }
+      // If !iAmInitiator, wait for the initiator's offer (handled cleanly in case 'offer')
     }
   }
 

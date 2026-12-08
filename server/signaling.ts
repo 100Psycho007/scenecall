@@ -362,9 +362,12 @@ export class SignalingServer {
         const canSeeAll = client.participant?.role === 'director' || client.participant?.isObserver;
         const allParticipants = roomManager.getParticipants(conn.roomId, true);
         this.send(client.ws, {
-          type: 'participants-list',
+          type: 'visibility-changed',
           roomId: conn.roomId,
+          senderId: conn.userId,
           data: {
+            targetParticipantId: conn.userId,
+            isObserver: Boolean(isObserver),
             participants: canSeeAll ? allParticipants : allParticipants.filter(p => !p.isObserver)
           }
         });
