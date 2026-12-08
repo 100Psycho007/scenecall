@@ -32,7 +32,10 @@ import {
   Sparkles,
   Power,
   Sun,
-  MoreHorizontal
+  MoreHorizontal,
+  Snowflake,
+  Zap,
+  Send as SendIcon
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole, NetworkEffectConfig, VideoFilterPreset } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
@@ -62,6 +65,9 @@ interface GroupCallModalProps {
   toasts: CallToast[];
   networkEffects: Record<string, NetworkEffectConfig>;
   videoFilters?: Record<string, VideoFilterPreset>;
+  frozenParticipants?: Record<string, boolean>;
+  actorCueText?: string;
+  syncFlashLabel?: string | null;
   isUsingFallbackMedia?: boolean;
   liveStats?: PeerStatsSummary | null;
   onEnableCameraAndMic?: () => Promise<void>;
@@ -73,6 +79,11 @@ interface GroupCallModalProps {
   onApplyNetworkPreset: (targetId: string, preset: 'mild' | 'moderate' | 'severe' | 'off') => void;
   onRemoteMicControl?: (targetId: string, muted: boolean) => void;
   onSetVideoFilter?: (targetId: string, filter: VideoFilterPreset) => void;
+  onTriggerSyncClap?: () => void;
+  onRenameParticipant?: (targetId: string, newName: string) => void;
+  onSendActorCue?: (targetId: string | null, text: string) => void;
+  onDismissActorCue?: () => void;
+  onSetParticipantFrozen?: (targetId: string, frozen: boolean) => void;
   onTerminateSession?: () => void;
   onNotify?: (message: string) => void;
   onToggleObserverMode: () => void;
@@ -99,7 +110,8 @@ const VideoElement: React.FC<{
   volume?: number;
   lagProfile?: 'off' | 'mild' | 'moderate' | 'severe' | 'custom';
   movieFilter?: VideoFilterPreset;
-}> = React.memo(({ stream, muted, mirror, volume = 1, lagProfile = 'off', movieFilter = 'none' }) => {
+  forceFreeze?: boolean;
+}> = React.memo(({ stream, muted, mirror, volume = 1, lagProfile = 'off', movieFilter = 'none', forceFreeze = false }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isFrozen, setIsFrozen] = useState(false);
   const trackSignature = stream
@@ -135,13 +147,26 @@ const VideoElement: React.FC<{
     }
   }, [volume, muted]);
 
+  // Hard Freeze Frame (Director 1-tap Signal Lost cut)
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (forceFreeze) {
+      el.pause();
+      if (!muted) el.volume = 0;
+    } else {
+      if (!muted) el.volume = Math.max(0, Math.min(1, volume));
+      el.play().catch(() => {});
+    }
+  }, [forceFreeze, muted, volume]);
+
   // Calibrated visual freeze / audio chop simulation when Director enables lag on this person
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || lagProfile === 'off') {
+    if (!el || forceFreeze || lagProfile === 'off') {
       setIsFrozen(false);
-      if (el) {
-        el.volume = 1;
+      if (el && !forceFreeze) {
+        el.volume = Math.max(0, Math.min(1, volume));
         el.play().catch(() => {});
       }
       return;
@@ -230,6 +255,9 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   toasts,
   networkEffects,
   videoFilters = {},
+  frozenParticipants = {},
+  actorCueText = '',
+  syncFlashLabel = null,
   isUsingFallbackMedia = false,
   liveStats = null,
   onEnableCameraAndMic,
@@ -241,6 +269,11 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   onApplyNetworkPreset,
   onRemoteMicControl,
   onSetVideoFilter,
+  onTriggerSyncClap,
+  onRenameParticipant,
+  onSendActorCue,
+  onDismissActorCue,
+  onSetParticipantFrozen,
   onTerminateSession,
   onNotify,
   onToggleObserverMode,
@@ -258,6 +291,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [showStatsPill, setShowStatsPill] = useState(false);
   const [selfLowLight, setSelfLowLight] = useState(false);
   const [participantVolumes, setParticipantVolumes] = useState<Record<string, number>>({});
+  const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [cueDrafts, setCueDrafts] = useState<Record<string, string>>({});
 
   // Full-call recording state (Video+Audio or Audio-only)
   const [isCallRecording, setIsCallRecording] = useState(false);
@@ -537,6 +572,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     const mutedVideo = isMe ? isVideoMuted : participant.isVideoMuted;
     const lagCfg = networkEffects[participant.id];
     const lagProfile = lagCfg?.enabled ? lagCfg.profileName : 'off';
+    const isHardFrozen = Boolean(frozenParticipants[participant.id]);
     const participantVol = participantVolumes[participant.id] ?? 1;
     const movieFilter: VideoFilterPreset =
       videoFilters[participant.id] || (isMe && selfLowLight ? 'lowlight' : 'none');
@@ -563,6 +599,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             volume={participantVol}
             lagProfile={lagProfile}
             movieFilter={movieFilter}
+            forceFreeze={isHardFrozen}
           />
         ) : (
           <div className="flex flex-col items-center justify-center space-y-2 p-3">
@@ -587,11 +624,11 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           />
         )}
 
-        {/* WhatsApp-style Poor Connection pill when lag simulation is active */}
-        {lagProfile !== 'off' && (
+        {/* WhatsApp-style Poor Connection / Reconnecting pill when lag or freeze is active */}
+        {(lagProfile !== 'off' || isHardFrozen) && (
           <div className="absolute top-3 left-3 z-10 bg-black/75 border border-amber-500/30 text-amber-300 text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1.5">
             <WifiOff className="w-3 h-3 animate-pulse" />
-            <span>{lagProfile === 'severe' ? 'Reconnecting...' : 'Poor connection'}</span>
+            <span>{isHardFrozen || lagProfile === 'severe' ? 'Reconnecting...' : 'Poor connection'}</span>
           </div>
         )}
 
@@ -793,6 +830,41 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             <Camera className="w-3.5 h-3.5" />
             <span>Tap to Enable Camera &amp; Mic</span>
           </button>
+        </div>
+      )}
+
+      {/* Synchronized Clapperboard Visual Flash Marker */}
+      {syncFlashLabel && (
+        <div className="fixed inset-0 z-[70] bg-white/90 flex flex-col items-center justify-center pointer-events-none">
+          <div className="bg-black text-white px-6 py-3 rounded-xl font-mono text-lg font-bold tracking-widest uppercase shadow-2xl">
+            {syncFlashLabel}
+          </div>
+        </div>
+      )}
+
+      {/* Actor Teleprompter / Private Cue Card (positioned right below front camera for eye contact) */}
+      {actorCueText && (
+        <div className="fixed top-14 inset-x-0 z-40 flex justify-center px-4 pointer-events-none">
+          <div className="pointer-events-auto max-w-md w-full bg-black/75 border border-amber-400/40 rounded-2xl px-4 py-2.5 shadow-2xl flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-amber-300 mb-0.5">
+                Director Cue
+              </div>
+              <p className="text-sm font-medium text-white leading-snug whitespace-pre-wrap">
+                {actorCueText}
+              </p>
+            </div>
+            {onDismissActorCue && (
+              <button
+                type="button"
+                onClick={onDismissActorCue}
+                className="p-1 rounded-full text-white/60 hover:text-white hover:bg-white/10 flex-shrink-0"
+                title="Dismiss Cue"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1089,6 +1161,21 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                     <Activity className="w-5 h-5" />
                     <span className="text-[11px] font-medium">Stats</span>
                   </button>
+                  {onTriggerSyncClap && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreSheet(false);
+                        onTriggerSyncClap();
+                      }}
+                      className="flex flex-col items-center justify-center space-y-1.5 p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-amber-200 transition-colors col-span-3"
+                    >
+                      <div className="flex items-center space-x-1.5">
+                        <Zap className="w-4 h-4 text-amber-400" />
+                        <span className="text-xs font-semibold">Trigger Sync Clapperboard (Beep + Flash)</span>
+                      </div>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1254,6 +1341,27 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                           )}
                           <span>{isoRecordingIds.has(p.id) ? 'Stop' : 'Rec ISO'}</span>
                         </button>
+                        {onSetParticipantFrozen && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetParticipantFrozen(p.id, !frozenParticipants[p.id])
+                            }
+                            className={`px-2 py-1 rounded-lg text-xs font-medium flex items-center space-x-1 transition-colors ${
+                              frozenParticipants[p.id]
+                                ? 'bg-sky-400 text-[#111b21]'
+                                : 'bg-[#111b21] text-sky-300 border border-[#2a3942] hover:border-sky-400'
+                            }`}
+                            title={
+                              frozenParticipants[p.id]
+                                ? `Unfreeze ${p.name}`
+                                : `Freeze ${p.name}'s video on last frame`
+                            }
+                          >
+                            <Snowflake className="w-3 h-3" />
+                            <span>{frozenParticipants[p.id] ? 'Unfreeze' : 'Freeze'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handlePinClick(p.id)}
@@ -1364,6 +1472,61 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                           );
                         })}
                       </div>
+                    </div>
+                  )}
+
+                  {/* Director Live Character Name Override */}
+                  {onRenameParticipant && (
+                    <div className="flex items-center space-x-1.5 pt-1 border-t border-[#2a3942]/70">
+                      <input
+                        type="text"
+                        value={renameDrafts[p.id] ?? p.name}
+                        onChange={(e) =>
+                          setRenameDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        placeholder="Character name (e.g. Mom)"
+                        className="flex-1 bg-[#111b21] border border-[#2a3942] focus:border-[#00a884] rounded-md px-2 py-1 text-[11px] text-[#e9edef] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const name = (renameDrafts[p.id] ?? p.name).trim();
+                          if (name) onRenameParticipant(p.id, name);
+                        }}
+                        className="px-2 py-1 rounded-md bg-[#00a884]/20 text-[#00a884] hover:bg-[#00a884]/30 text-[10px] font-semibold"
+                      >
+                        Rename
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Director Private Teleprompter Cue to This Actor */}
+                  {!isMe && onSendActorCue && (
+                    <div className="flex items-center space-x-1.5 pt-1 border-t border-[#2a3942]/70">
+                      <input
+                        type="text"
+                        value={cueDrafts[p.id] || ''}
+                        onChange={(e) =>
+                          setCueDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                        }
+                        placeholder="Send private cue / line..."
+                        className="flex-1 bg-[#111b21] border border-[#2a3942] focus:border-amber-400 rounded-md px-2 py-1 text-[11px] text-[#e9edef] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const txt = (cueDrafts[p.id] || '').trim();
+                          if (txt) {
+                            onSendActorCue(p.id, txt);
+                            setCueDrafts((prev) => ({ ...prev, [p.id]: '' }));
+                          }
+                        }}
+                        className="px-2 py-1 rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 text-[10px] font-semibold flex items-center space-x-1"
+                        title="Send private teleprompter cue"
+                      >
+                        <SendIcon className="w-2.5 h-2.5" />
+                        <span>Cue</span>
+                      </button>
                     </div>
                   )}
 

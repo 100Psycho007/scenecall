@@ -106,6 +106,22 @@ export class SignalingServer {
         this.handleSessionTerminated(conn);
         break;
 
+      case 'sync-clap':
+        this.handleSyncClap(conn, msg);
+        break;
+
+      case 'rename-participant':
+        this.handleRenameParticipant(conn, msg);
+        break;
+
+      case 'actor-cue':
+        this.handleActorCue(conn, msg);
+        break;
+
+      case 'freeze-participant':
+        this.handleFreezeParticipant(conn, msg);
+        break;
+
       case 'ping':
         conn.ws.send(JSON.stringify({ type: 'pong' }));
         break;
@@ -443,6 +459,89 @@ export class SignalingServer {
           roomId,
           senderId: conn.userId,
           data: { terminatedBy: directorName, timestamp: Date.now() }
+        });
+      }
+    }
+  }
+
+  private handleSyncClap(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant || conn.participant.role !== 'director') return;
+    const label = msg.data?.label || 'SYNC MARKER';
+    this.broadcastToRoom(conn.roomId, {
+      type: 'sync-clap',
+      roomId: conn.roomId,
+      senderId: conn.userId,
+      data: { label, serverTime: Date.now() }
+    });
+    // Also echo back to Director so Director hears/sees the sync clap too
+    this.send(conn.ws, {
+      type: 'sync-clap',
+      roomId: conn.roomId,
+      senderId: conn.userId,
+      data: { label, serverTime: Date.now() }
+    });
+  }
+
+  private handleRenameParticipant(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant || conn.participant.role !== 'director') return;
+    const { targetParticipantId, newName } = msg.data || {};
+    const cleanName = String(newName || '').trim();
+    if (!targetParticipantId || !cleanName) return;
+
+    roomManager.updateParticipantState(conn.roomId, targetParticipantId, { name: cleanName });
+    const targetConn = this.userClients.get(targetParticipantId);
+    if (targetConn && targetConn.participant) {
+      targetConn.participant.name = cleanName;
+    }
+
+    for (const client of this.clients.values()) {
+      if (client.roomId === conn.roomId && client.ws.readyState === WebSocket.OPEN) {
+        this.send(client.ws, {
+          type: 'rename-participant',
+          roomId: conn.roomId,
+          senderId: conn.userId,
+          data: { targetParticipantId, newName: cleanName }
+        });
+      }
+    }
+  }
+
+  private handleActorCue(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant || conn.participant.role !== 'director') return;
+    const { targetParticipantId, text } = msg.data || {};
+    if (targetParticipantId) {
+      const targetClient = this.userClients.get(targetParticipantId);
+      if (targetClient && targetClient.ws.readyState === WebSocket.OPEN) {
+        this.send(targetClient.ws, {
+          type: 'actor-cue',
+          roomId: conn.roomId,
+          senderId: conn.userId,
+          data: { targetParticipantId, text: String(text || '') }
+        });
+      }
+    } else {
+      // Broadcast cue to all actors in the room
+      this.broadcastToRoom(conn.roomId, {
+        type: 'actor-cue',
+        roomId: conn.roomId,
+        senderId: conn.userId,
+        data: { targetParticipantId: null, text: String(text || '') }
+      }, conn.userId);
+    }
+  }
+
+  private handleFreezeParticipant(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant || conn.participant.role !== 'director') return;
+    const { targetParticipantId, frozen } = msg.data || {};
+    if (!targetParticipantId) return;
+
+    for (const client of this.clients.values()) {
+      if (client.roomId === conn.roomId && client.ws.readyState === WebSocket.OPEN) {
+        this.send(client.ws, {
+          type: 'freeze-participant',
+          roomId: conn.roomId,
+          senderId: conn.userId,
+          data: { targetParticipantId, frozen: Boolean(frozen) }
         });
       }
     }

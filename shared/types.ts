@@ -122,6 +122,10 @@ export interface SignalingMessage {
     | 'remote-mic-control'
     | 'video-filter-update'
     | 'session-terminated'
+    | 'sync-clap'
+    | 'rename-participant'
+    | 'actor-cue'
+    | 'freeze-participant'
     | 'ping'
     | 'pong'
     | 'error';

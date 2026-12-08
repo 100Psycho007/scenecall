@@ -25,6 +25,10 @@ export interface WebRTCEvents {
   onPinnedParticipantChanged?: (targetParticipantId: string | null) => void;
   onVideoFilterChanged?: (targetParticipantId: string, filter: VideoFilterPreset) => void;
   onSessionTerminated?: (terminatedBy: string) => void;
+  onSyncClap?: (label: string, serverTime: number) => void;
+  onParticipantRenamed?: (targetParticipantId: string, newName: string) => void;
+  onActorCueReceived?: (text: string) => void;
+  onParticipantFrozenChanged?: (targetParticipantId: string, frozen: boolean) => void;
   onConnectionStateChanged?: (state: ConnectionState) => void;
   onRemoteStream: (participantId: string, stream: MediaStream) => void;
   onRemoteStreamRemoved: (participantId: string) => void;
@@ -481,6 +485,35 @@ export class WebRTCManager {
           this.closePeerConnection(peerId);
         }
         this.events.onSessionTerminated?.(terminatedBy);
+        break;
+      }
+
+      case 'sync-clap': {
+        this.events.onSyncClap?.(msg.data?.label || 'SYNC', msg.data?.serverTime || Date.now());
+        break;
+      }
+
+      case 'rename-participant': {
+        const { targetParticipantId, newName } = msg.data || {};
+        if (targetParticipantId === this.currentParticipant.id && newName) {
+          this.currentParticipant.name = newName;
+        }
+        if (targetParticipantId && newName) {
+          this.events.onParticipantRenamed?.(targetParticipantId, newName);
+        }
+        break;
+      }
+
+      case 'actor-cue': {
+        this.events.onActorCueReceived?.(String(msg.data?.text || ''));
+        break;
+      }
+
+      case 'freeze-participant': {
+        const { targetParticipantId, frozen } = msg.data || {};
+        if (targetParticipantId) {
+          this.events.onParticipantFrozenChanged?.(targetParticipantId, Boolean(frozen));
+        }
         break;
       }
 
@@ -1043,6 +1076,34 @@ export class WebRTCManager {
     this.sendSignaling({
       type: 'session-terminated',
       data: {}
+    });
+  }
+
+  triggerSyncClap(label: string = 'SYNC MARKER') {
+    this.sendSignaling({
+      type: 'sync-clap',
+      data: { label }
+    });
+  }
+
+  renameParticipant(targetParticipantId: string, newName: string) {
+    this.sendSignaling({
+      type: 'rename-participant',
+      data: { targetParticipantId, newName }
+    });
+  }
+
+  sendActorCue(targetParticipantId: string | null, text: string) {
+    this.sendSignaling({
+      type: 'actor-cue',
+      data: { targetParticipantId, text }
+    });
+  }
+
+  setParticipantFrozen(targetParticipantId: string, frozen: boolean) {
+    this.sendSignaling({
+      type: 'freeze-participant',
+      data: { targetParticipantId, frozen }
     });
   }
 

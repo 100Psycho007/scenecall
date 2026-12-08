@@ -152,6 +152,29 @@ export const App: React.FC = () => {
   const [recordingSessions, setRecordingSessions] = useState<RecordingSession[]>([]);
   const [networkEffects, setNetworkEffects] = useState<Record<string, NetworkEffectConfig>>({});
   const [videoFilters, setVideoFilters] = useState<Record<string, VideoFilterPreset>>({});
+  const [frozenParticipants, setFrozenParticipants] = useState<Record<string, boolean>>({});
+  const [actorCueText, setActorCueText] = useState<string>('');
+  const [syncFlashLabel, setSyncFlashLabel] = useState<string | null>(null);
+
+  const playSyncBeep = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 1000; // Standard 1 kHz film sync tone
+      gain.gain.setValueAtTime(0.25, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.13);
+      setTimeout(() => ctx.close().catch(() => {}), 250);
+    } catch {
+      // Ignore audio context restriction
+    }
+  };
 
   const webrtcManagerRef = useRef<WebRTCManager | null>(null);
 
@@ -278,6 +301,29 @@ export const App: React.FC = () => {
           setGlobalPinnedId(null);
           setIsRecordingActive(false);
           pushToast(`Session ended by ${terminatedBy}`, 'leave');
+        },
+        onSyncClap: (label) => {
+          if (cancelled) return;
+          playSyncBeep();
+          setSyncFlashLabel(label);
+          setTimeout(() => setSyncFlashLabel(null), 350);
+        },
+        onParticipantRenamed: (targetParticipantId, newName) => {
+          if (cancelled) return;
+          if (targetParticipantId === currentUserRef.current.id) {
+            setCurrentUser((prev) => ({ ...prev, name: newName }));
+          }
+          setParticipants((prev) =>
+            prev.map((p) => (p.id === targetParticipantId ? { ...p, name: newName } : p))
+          );
+        },
+        onActorCueReceived: (text) => {
+          if (cancelled) return;
+          setActorCueText(text);
+        },
+        onParticipantFrozenChanged: (targetParticipantId, frozen) => {
+          if (cancelled) return;
+          setFrozenParticipants((prev) => ({ ...prev, [targetParticipantId]: frozen }));
         },
         onRemoteStream: (participantId, stream) => {
           if (cancelled) return;
@@ -513,6 +559,7 @@ export const App: React.FC = () => {
 
   const handleStartTake = (slate: SlateMetadata) => {
     webrtcManagerRef.current?.startTake(slate);
+    webrtcManagerRef.current?.triggerSyncClap(`${slate.scene} • T${slate.take}`);
     setActiveTakeSlate(slate);
     setIsRecordingActive(true);
   };
@@ -567,6 +614,26 @@ export const App: React.FC = () => {
     webrtcManagerRef.current?.terminateSession();
     setActiveCallType('none');
     setIsCallMinimized(false);
+  };
+
+  const handleTriggerSyncClap = () => {
+    const label = activeTakeSlate
+      ? `${activeTakeSlate.scene} • T${activeTakeSlate.take}`
+      : 'SYNC CLAP';
+    webrtcManagerRef.current?.triggerSyncClap(label);
+  };
+
+  const handleRenameParticipant = (targetId: string, newName: string) => {
+    webrtcManagerRef.current?.renameParticipant(targetId, newName);
+  };
+
+  const handleSendActorCue = (targetId: string | null, text: string) => {
+    webrtcManagerRef.current?.sendActorCue(targetId, text);
+  };
+
+  const handleSetParticipantFrozen = (targetId: string, frozen: boolean) => {
+    setFrozenParticipants((prev) => ({ ...prev, [targetId]: frozen }));
+    webrtcManagerRef.current?.setParticipantFrozen(targetId, frozen);
   };
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
@@ -697,6 +764,9 @@ export const App: React.FC = () => {
           toasts={toasts}
           networkEffects={networkEffects}
           videoFilters={videoFilters}
+          frozenParticipants={frozenParticipants}
+          actorCueText={actorCueText}
+          syncFlashLabel={syncFlashLabel}
           isUsingFallbackMedia={isUsingFallbackMedia}
           liveStats={liveStats}
           onEnableCameraAndMic={handleEnableCameraAndMic}
@@ -708,6 +778,11 @@ export const App: React.FC = () => {
           onApplyNetworkPreset={handleApplyNetworkPreset}
           onRemoteMicControl={handleRemoteMicControl}
           onSetVideoFilter={handleSetVideoFilter}
+          onTriggerSyncClap={handleTriggerSyncClap}
+          onRenameParticipant={handleRenameParticipant}
+          onSendActorCue={handleSendActorCue}
+          onDismissActorCue={() => setActorCueText('')}
+          onSetParticipantFrozen={handleSetParticipantFrozen}
           onTerminateSession={handleTerminateSession}
           onNotify={(msg) => pushToast(msg, 'info')}
           onToggleObserverMode={handleToggleObserverMode}
