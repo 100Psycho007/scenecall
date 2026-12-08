@@ -6,7 +6,7 @@ import { GroupCallModal, CallToast } from './components/call/GroupCallModal.js';
 import { IncomingCallModal } from './components/call/IncomingCallModal.js';
 import { DirectorConsole } from './components/director/DirectorConsole.js';
 import { JoinLobby } from './components/lobby/JoinLobby.js';
-import { WebRTCManager, ConnectionState } from './webrtc/WebRTCManager.js';
+import { WebRTCManager, ConnectionState, PeerStatsSummary } from './webrtc/WebRTCManager.js';
 import {
   getServerUrl,
   setServerUrl as saveServerUrl,
@@ -113,6 +113,8 @@ export const App: React.FC = () => {
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [globalPinnedId, setGlobalPinnedId] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [isUsingFallbackMedia, setIsUsingFallbackMedia] = useState(false);
+  const [liveStats, setLiveStats] = useState<PeerStatsSummary | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
 
   const participantsRef = useRef<Participant[]>([]);
@@ -327,6 +329,7 @@ export const App: React.FC = () => {
       }
 
       setLocalStream(stream);
+      setIsUsingFallbackMedia(manager.isUsingFallbackMedia);
       manager.connectSignaling(activeConversationId, token, serverUrl);
       webrtcManagerRef.current = manager;
     };
@@ -446,6 +449,28 @@ export const App: React.FC = () => {
   const handleEndCall = () => {
     setActiveCallType('none');
     setIsCallMinimized(false);
+  };
+
+  // Poll live WebRTC performance stats every 2s while in a call
+  useEffect(() => {
+    if (activeCallType === 'none') {
+      setLiveStats(null);
+      return;
+    }
+    const interval = setInterval(async () => {
+      if (webrtcManagerRef.current) {
+        const s = await webrtcManagerRef.current.getLiveStats();
+        setLiveStats(s);
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [activeCallType]);
+
+  const handleEnableCameraAndMic = async () => {
+    if (!webrtcManagerRef.current) return;
+    const stream = await webrtcManagerRef.current.enableCameraAndMic();
+    setLocalStream(stream);
+    setIsUsingFallbackMedia(webrtcManagerRef.current.isUsingFallbackMedia);
   };
 
   const handleToggleAudio = () => {
@@ -629,6 +654,9 @@ export const App: React.FC = () => {
           callDuration={callDuration}
           toasts={toasts}
           networkEffects={networkEffects}
+          isUsingFallbackMedia={isUsingFallbackMedia}
+          liveStats={liveStats}
+          onEnableCameraAndMic={handleEnableCameraAndMic}
           onToggleAudio={handleToggleAudio}
           onToggleVideo={handleToggleVideo}
           onSwitchCamera={handleSwitchCamera}

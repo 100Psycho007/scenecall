@@ -23,11 +23,14 @@ import {
   Download,
   Square,
   WifiOff,
-  ChevronDown
+  ChevronDown,
+  Activity,
+  Camera
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole, NetworkEffectConfig } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
 import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
+import { PeerStatsSummary } from '../../webrtc/WebRTCManager.js';
 
 export interface CallToast {
   id: string;
@@ -50,6 +53,9 @@ interface GroupCallModalProps {
   callDuration: number;
   toasts: CallToast[];
   networkEffects: Record<string, NetworkEffectConfig>;
+  isUsingFallbackMedia?: boolean;
+  liveStats?: PeerStatsSummary | null;
+  onEnableCameraAndMic?: () => Promise<void>;
   onToggleAudio: () => boolean;
   onToggleVideo: () => boolean;
   onSwitchCamera: () => Promise<boolean>;
@@ -78,6 +84,9 @@ const VideoElement: React.FC<{
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
+    // Ensure iOS Safari plays inline without fullscreen hijacking
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
@@ -173,6 +182,9 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   callDuration,
   toasts,
   networkEffects,
+  isUsingFallbackMedia = false,
+  liveStats = null,
+  onEnableCameraAndMic,
   onToggleAudio,
   onToggleVideo,
   onSwitchCamera,
@@ -189,6 +201,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [isVideoMuted, setIsVideoMuted] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showParticipantsDrawer, setShowParticipantsDrawer] = useState(false);
+  const [showStatsPill, setShowStatsPill] = useState(false);
 
   // Full-call recording state (Video+Audio or Audio-only)
   const [isCallRecording, setIsCallRecording] = useState(false);
@@ -580,6 +593,22 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         </div>
 
         <div className="flex items-center space-x-1.5 flex-shrink-0">
+          {/* Director Live WebRTC Stats Toggle */}
+          {isDirector && (
+            <button
+              type="button"
+              onClick={() => setShowStatsPill((s) => !s)}
+              className={`p-1.5 rounded-full transition-colors ${
+                showStatsPill
+                  ? 'bg-[#00a884] text-[#111b21]'
+                  : 'bg-white/10 text-white/80 hover:bg-white/20'
+              }`}
+              title="Toggle Live WebRTC FPS / Ping / Bitrate Monitor"
+            >
+              <Activity className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           {/* Director-only Invite Button */}
           {isDirector && inviteLink && (
             <button
@@ -604,6 +633,41 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Live WebRTC Stats Monitor (Director Toggle) */}
+      {isDirector && showStatsPill && liveStats && (
+        <div className="px-3 pb-1 flex justify-center z-30 flex-shrink-0">
+          <div className="bg-black/75 border border-white/15 rounded-full px-3 py-1 text-[11px] font-mono text-white/90 flex items-center space-x-2.5">
+            <span className={liveStats.fps >= 18 ? 'text-emerald-400' : 'text-amber-400'}>
+              {liveStats.fps} FPS
+            </span>
+            <span>•</span>
+            <span className={liveStats.rttMs <= 120 ? 'text-emerald-400' : 'text-amber-400'}>
+              {liveStats.rttMs} ms
+            </span>
+            <span>•</span>
+            <span>{liveStats.bitrateKbps} kbps</span>
+            <span>•</span>
+            <span className={liveStats.connectionType === 'P2P' ? 'text-emerald-400' : 'text-amber-300'}>
+              {liveStats.connectionType}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* iOS Safari / Camera Permission Recovery Banner */}
+      {isUsingFallbackMedia && onEnableCameraAndMic && (
+        <div className="px-3 pb-1.5 flex justify-center z-30 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => onEnableCameraAndMic()}
+            className="bg-[#00a884] hover:bg-[#06cf9c] text-[#111b21] text-xs font-semibold px-3.5 py-1.5 rounded-full shadow-lg flex items-center space-x-1.5"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>Tap to Enable Camera &amp; Mic</span>
+          </button>
+        </div>
+      )}
 
       {/* Live Join / Leave Toast Popups */}
       {toasts.length > 0 && (

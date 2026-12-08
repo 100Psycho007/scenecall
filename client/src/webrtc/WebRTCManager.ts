@@ -3,6 +3,14 @@ import { getWsUrl, normalizeServerUrl } from '../config.js';
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected';
 
+export interface PeerStatsSummary {
+  fps: number;
+  rttMs: number;
+  bitrateKbps: number;
+  connectionType: 'P2P' | 'Relay' | 'Connecting';
+  peerCount: number;
+}
+
 export interface WebRTCEvents {
   onParticipantsUpdated: (participants: Participant[]) => void;
   onParticipantJoined?: (participant: Participant) => void;
@@ -52,8 +60,11 @@ export class WebRTCManager {
   public currentParticipant: Participant;
   public currentRoomId: string = '';
   public activeNetworkConfig: NetworkEffectConfig | null = null;
+  public isUsingFallbackMedia: boolean = false;
 
   private events: WebRTCEvents;
+  private lastStatsBytes: number = 0;
+  private lastStatsTimestamp: number = 0;
 
   constructor(participant: Participant, events: WebRTCEvents) {
     this.currentParticipant = participant;
@@ -61,43 +72,176 @@ export class WebRTCManager {
   }
 
   async initializeLocalMedia(video: boolean = true, audio: boolean = true): Promise<MediaStream> {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: video ? {
-          width: { ideal: 960, max: 1280 },
-          height: { ideal: 540, max: 720 },
-          frameRate: { ideal: 30, max: 30 },
-          facingMode: 'user'
-        } : false,
-        audio: audio ? {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        } : false
-      });
-
-      this.localStream = stream;
-      this.setupAudioAnalyser(stream);
-      return stream;
-    } catch (err: any) {
-      console.warn('getUserMedia error, falling back to mock or audio-only:', err);
-      // Create empty fallback stream so UI functions without crashing if camera is unavailable
-      const canvas = document.createElement('canvas');
-      canvas.width = 640;
-      canvas.height = 480;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#111b21';
-        ctx.fillRect(0, 0, 640, 480);
-        ctx.font = '24px sans-serif';
-        ctx.fillStyle = '#00a884';
-        ctx.textAlign = 'center';
-        ctx.fillText(this.currentParticipant.name, 320, 240);
-      }
-      const stream = (canvas as any).captureStream(15);
-      this.localStream = stream;
-      return stream;
+    // Progressive iOS/Android-safe constraints (no rigid max height that breaks portrait iPhones)
+    const attempts: MediaStreamConstraints[] = [];
+    if (video && audio) {
+      attempts.push(
+        {
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 24 },
+            facingMode: 'user'
+          },
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        },
+        { video: { facingMode: 'user' }, audio: true },
+        { video: true, audio: true },
+        { video: true, audio: false },
+        { video: false, audio: true }
+      );
+    } else {
+      attempts.push({ video, audio });
     }
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      for (const constraints of attempts) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          this.localStream = stream;
+          this.isUsingFallbackMedia = false;
+          this.setupAudioAnalyser(stream);
+          return stream;
+        } catch (err) {
+          console.warn('[Media] Constraint attempt failed:', constraints, err);
+        }
+      }
+    }
+
+    // Final fallback so the UI still loads cleanly without crashing
+    this.isUsingFallbackMedia = true;
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#111b21';
+      ctx.fillRect(0, 0, 480, 360);
+      ctx.font = '20px sans-serif';
+      ctx.fillStyle = '#00a884';
+      ctx.textAlign = 'center';
+      ctx.fillText(this.currentParticipant.name, 240, 180);
+    }
+    const stream = (canvas as any).captureStream ? (canvas as any).captureStream(5) : new MediaStream();
+    this.localStream = stream;
+    return stream;
+  }
+
+  /**
+   * Called directly from a user tap (e.g. on iOS Safari) to acquire real camera & mic
+   * and immediately attach/replace tracks on all active peer connections.
+   */
+  async enableCameraAndMic(): Promise<MediaStream> {
+    if (this.localStream) {
+      for (const t of this.localStream.getTracks()) {
+        t.stop();
+      }
+    }
+    const stream = await this.initializeLocalMedia(true, true);
+
+    for (const [peerId, pc] of this.peerConnections.entries()) {
+      for (const track of stream.getTracks()) {
+        const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
+        if (sender) {
+          await sender.replaceTrack(track).catch(() => {});
+        } else if (!this.currentParticipant.isObserver) {
+          pc.addTrack(track, stream);
+        }
+      }
+      // Renegotiate if on-camera
+      if (!this.currentParticipant.isObserver && pc.signalingState === 'stable') {
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          this.sendSignaling({
+            type: 'offer',
+            targetId: peerId,
+            data: { sdp: offer }
+          });
+        } catch (err) {
+          console.warn('[Media] Renegotiation error:', err);
+        }
+      }
+    }
+    return stream;
+  }
+
+  /**
+   * Collect live WebRTC performance stats (FPS, RTT, Bitrate, P2P vs TURN Relay)
+   */
+  async getLiveStats(): Promise<PeerStatsSummary> {
+    let totalFps = 0;
+    let fpsCount = 0;
+    let maxRttMs = 0;
+    let totalBytes = 0;
+    let connType: 'P2P' | 'Relay' | 'Connecting' = 'Connecting';
+
+    for (const pc of this.peerConnections.values()) {
+      try {
+        const report = await pc.getStats();
+        let activePairId: string | null = null;
+        const localCandidates = new Map<string, any>();
+
+        report.forEach((stat: any) => {
+          if (stat.type === 'local-candidate') {
+            localCandidates.set(stat.id, stat);
+          }
+          if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
+            if (typeof stat.framesPerSecond === 'number') {
+              totalFps += stat.framesPerSecond;
+              fpsCount++;
+            }
+            if (typeof stat.bytesReceived === 'number') {
+              totalBytes += stat.bytesReceived;
+            }
+          }
+          if (stat.type === 'outbound-rtp' && stat.kind === 'video') {
+            if (fpsCount === 0 && typeof stat.framesPerSecond === 'number') {
+              totalFps += stat.framesPerSecond;
+              fpsCount++;
+            }
+            if (typeof stat.bytesSent === 'number') {
+              totalBytes += stat.bytesSent;
+            }
+          }
+          if (stat.type === 'candidate-pair' && stat.state === 'succeeded' && stat.nominated) {
+            activePairId = stat.localCandidateId;
+            if (typeof stat.currentRoundTripTime === 'number') {
+              maxRttMs = Math.max(maxRttMs, Math.round(stat.currentRoundTripTime * 1000));
+            }
+          }
+        });
+
+        if (activePairId) {
+          const cand = localCandidates.get(activePairId);
+          connType = cand?.candidateType === 'relay' ? 'Relay' : 'P2P';
+        }
+      } catch {
+        // Ignore transient getStats errors
+      }
+    }
+
+    const now = Date.now();
+    let bitrateKbps = 0;
+    if (this.lastStatsTimestamp > 0 && now > this.lastStatsTimestamp && totalBytes >= this.lastStatsBytes) {
+      const deltaBytes = totalBytes - this.lastStatsBytes;
+      const deltaSec = (now - this.lastStatsTimestamp) / 1000;
+      bitrateKbps = Math.round((deltaBytes * 8) / deltaSec / 1000);
+    }
+    this.lastStatsBytes = totalBytes;
+    this.lastStatsTimestamp = now;
+
+    return {
+      fps: fpsCount > 0 ? Math.round(totalFps / fpsCount) : 0,
+      rttMs: maxRttMs,
+      bitrateKbps,
+      connectionType: this.peerConnections.size === 0 ? 'Connecting' : connType,
+      peerCount: this.peerConnections.size
+    };
   }
 
   private setupAudioAnalyser(stream: MediaStream) {
@@ -450,8 +594,8 @@ export class WebRTCManager {
               params.encodings = [{}];
             }
             params.degradationPreference = 'maintain-framerate';
-            params.encodings[0].maxBitrate = 1_500_000;
-            params.encodings[0].maxFramerate = 30;
+            params.encodings[0].maxBitrate = 800_000;
+            params.encodings[0].maxFramerate = 24;
             sender.setParameters(params).catch(() => {});
           } catch {
             // Browser may not support all sender params
