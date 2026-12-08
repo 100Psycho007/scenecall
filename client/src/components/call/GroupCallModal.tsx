@@ -67,7 +67,7 @@ const VideoElement: React.FC<{
   muted: boolean;
   mirror: boolean;
   lagProfile?: 'off' | 'mild' | 'moderate' | 'severe' | 'custom';
-}> = ({ stream, muted, mirror, lagProfile = 'off' }) => {
+}> = React.memo(({ stream, muted, mirror, lagProfile = 'off' }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isFrozen, setIsFrozen] = useState(false);
   const trackSignature = stream
@@ -152,12 +152,11 @@ const VideoElement: React.FC<{
       autoPlay
       playsInline
       muted={muted}
-      className={`w-full h-full object-cover transition-[filter] duration-150 ${filterClass} ${
-        mirror ? 'transform -scale-x-100' : ''
-      }`}
+      style={{ transform: mirror ? 'scaleX(-1) translateZ(0)' : 'translateZ(0)' }}
+      className={`w-full h-full object-cover ${filterClass}`}
     />
   );
-};
+});
 
 export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   roomName,
@@ -453,7 +452,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
 
         {/* WhatsApp-style Poor Connection pill when lag simulation is active */}
         {lagProfile !== 'off' && (
-          <div className="absolute top-3 left-3 z-10 bg-black/65 backdrop-blur-md border border-amber-500/30 text-amber-300 text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1.5">
+          <div className="absolute top-3 left-3 z-10 bg-black/75 border border-amber-500/30 text-amber-300 text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1.5">
             <WifiOff className="w-3 h-3 animate-pulse" />
             <span>{lagProfile === 'severe' ? 'Reconnecting...' : 'Poor connection'}</span>
           </div>
@@ -481,10 +480,10 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             <button
               type="button"
               onClick={() => handleToggleIsoRecording(participant)}
-              className={`px-2 py-1 rounded-full backdrop-blur-md text-[10px] font-bold flex items-center space-x-1 transition-all ${
+              className={`px-2 py-1 rounded-full text-[10px] font-bold flex items-center space-x-1 transition-colors ${
                 isoRecordingIds.has(participant.id)
                   ? 'bg-red-600 text-white animate-pulse shadow-lg'
-                  : 'bg-black/50 text-white/85 hover:bg-red-600/90 hover:text-white'
+                  : 'bg-black/65 text-white/90 hover:bg-red-600/90 hover:text-white'
               }`}
               title={
                 isoRecordingIds.has(participant.id)
@@ -504,10 +503,10 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           <button
             type="button"
             onClick={() => handlePinClick(participant.id)}
-            className={`p-1.5 rounded-full backdrop-blur-md transition-all ${
+            className={`p-1.5 rounded-full transition-colors ${
               isPinned
                 ? 'bg-amber-400 text-[#111b21] shadow'
-                : 'bg-black/45 text-white/85 hover:bg-black/70 hover:text-white'
+                : 'bg-black/60 text-white/90 hover:bg-black/80 hover:text-white'
             }`}
             title={isPinned ? 'Unpin' : isDirector ? 'Pin for Everyone' : 'Pin on My Screen'}
           >
@@ -517,7 +516,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
 
         {/* Name & Mute Pill */}
         <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
-          <div className="bg-black/55 backdrop-blur-md border border-white/10 px-2.5 py-1 rounded-full flex items-center space-x-1.5 max-w-full">
+          <div className="bg-black/65 border border-white/10 px-2.5 py-1 rounded-full flex items-center space-x-1.5 max-w-full">
             <span className="text-xs font-medium text-white truncate">
               {participant.name}
               {isMe ? ' (You)' : ''}
@@ -767,7 +766,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         )}
 
         <div className="wa-call-pill rounded-full px-3 sm:px-4 py-2 flex items-center space-x-1.5 sm:space-x-2.5 shadow-2xl">
-          {!currentUser.isObserver && (
+          {(!currentUser.isObserver || isDirector) && (
             <>
               <button
                 type="button"

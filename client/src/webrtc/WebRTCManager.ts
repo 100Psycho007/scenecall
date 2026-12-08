@@ -64,8 +64,9 @@ export class WebRTCManager {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: video ? {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 960, max: 1280 },
+          height: { ideal: 540, max: 720 },
+          frameRate: { ideal: 30, max: 30 },
           facingMode: 'user'
         } : false,
         audio: audio ? {
@@ -133,7 +134,7 @@ export class WebRTCManager {
 
         const isSpeaking = normalized > this.VOLUME_THRESHOLD;
 
-        if (isSpeaking !== this.currentParticipant.isSpeaking || Math.abs(normalized - this.currentParticipant.audioLevel) > 5) {
+        if (isSpeaking !== this.currentParticipant.isSpeaking) {
           this.currentParticipant.isSpeaking = isSpeaking;
           this.currentParticipant.audioLevel = normalized;
           this.broadcastSpeakerState(isSpeaking, normalized);
@@ -142,7 +143,7 @@ export class WebRTCManager {
             this.handleSpeakerDominance(this.currentParticipant.id);
           }
         }
-      }, 150);
+      }, 400);
     } catch (e) {
       console.warn('AudioAnalyser initialization skipped:', e);
     }
@@ -441,7 +442,21 @@ export class WebRTCManager {
       pc.addTransceiver('audio', { direction: 'recvonly' });
     } else if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
-        pc.addTrack(track, this.localStream);
+        const sender = pc.addTrack(track, this.localStream);
+        if (track.kind === 'video') {
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.degradationPreference = 'maintain-framerate';
+            params.encodings[0].maxBitrate = 1_500_000;
+            params.encodings[0].maxFramerate = 30;
+            sender.setParameters(params).catch(() => {});
+          } catch {
+            // Browser may not support all sender params
+          }
+        }
       }
     }
 
