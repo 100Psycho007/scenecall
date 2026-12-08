@@ -267,6 +267,9 @@ export const App: React.FC = () => {
             ...prev,
             [targetParticipantId]: filter
           }));
+          if (targetParticipantId === currentUserRef.current.id) {
+            webrtcManagerRef.current?.setLowLightCameraBoost(filter === 'lowlight');
+          }
         },
         onSessionTerminated: (terminatedBy) => {
           if (cancelled) return;

@@ -956,6 +956,31 @@ export class WebRTCManager {
     }
   }
 
+  async setLowLightCameraBoost(enabled: boolean) {
+    if (!this.localStream) return;
+    const videoTrack = this.localStream.getVideoTracks()[0];
+    if (!videoTrack || !videoTrack.applyConstraints) return;
+    try {
+      const caps = (videoTrack.getCapabilities ? videoTrack.getCapabilities() : {}) as any;
+      const advanced: any = {};
+      if (caps.exposureCompensation) {
+        advanced.exposureCompensation = enabled
+          ? Math.min(caps.exposureCompensation.max ?? 2, 1.5)
+          : 0;
+      }
+      if (caps.brightness) {
+        advanced.brightness = enabled
+          ? Math.min(caps.brightness.max ?? 128, (caps.brightness.max ?? 128) * 0.75)
+          : caps.brightness.min ?? 0;
+      }
+      if (Object.keys(advanced).length > 0) {
+        await videoTrack.applyConstraints({ advanced: [advanced] } as any);
+      }
+    } catch {
+      // Hardware exposure boost not supported on this device; CSS shadow-lift + screen fill-light still apply
+    }
+  }
+
   // Director Controls
   startTake(slate: SlateMetadata) {
     this.sendSignaling({

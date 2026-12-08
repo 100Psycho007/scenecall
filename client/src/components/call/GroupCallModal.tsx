@@ -30,7 +30,8 @@ import {
   VolumeX,
   FolderOpen,
   Sparkles,
-  Power
+  Power,
+  Sun
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole, NetworkEffectConfig, VideoFilterPreset } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
@@ -81,6 +82,7 @@ interface GroupCallModalProps {
 
 const MOVIE_FILTER_STYLES: Record<VideoFilterPreset, { label: string; cssFilter: string; tint?: string }> = {
   none: { label: 'None', cssFilter: 'none' },
+  lowlight: { label: 'Low Light', cssFilter: 'brightness(1.42) contrast(1.08) saturate(1.08)' },
   cinematic: { label: 'Cinema', cssFilter: 'contrast(1.12) saturate(1.15) brightness(0.97) sepia(0.08)' },
   noir: { label: 'Noir', cssFilter: 'grayscale(1) contrast(1.35) brightness(0.92)' },
   warm: { label: 'Warm', cssFilter: 'sepia(0.26) saturate(1.28) brightness(1.03) contrast(1.05)' },
@@ -251,6 +253,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showParticipantsDrawer, setShowParticipantsDrawer] = useState(false);
   const [showStatsPill, setShowStatsPill] = useState(false);
+  const [selfLowLight, setSelfLowLight] = useState(false);
   const [participantVolumes, setParticipantVolumes] = useState<Record<string, number>>({});
 
   // Full-call recording state (Video+Audio or Audio-only)
@@ -532,7 +535,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     const lagCfg = networkEffects[participant.id];
     const lagProfile = lagCfg?.enabled ? lagCfg.profileName : 'off';
     const participantVol = participantVolumes[participant.id] ?? 1;
-    const movieFilter: VideoFilterPreset = videoFilters[participant.id] || 'none';
+    const movieFilter: VideoFilterPreset =
+      videoFilters[participant.id] || (isMe && selfLowLight ? 'lowlight' : 'none');
     const filterTint = MOVIE_FILTER_STYLES[movieFilter]?.tint;
 
     return (
@@ -675,8 +679,16 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     ? onCameraParticipants.find((p) => p.id !== currentUser.id) || null
     : null;
 
+  const isLowLightFillActive = selfLowLight || videoFilters[currentUser.id] === 'lowlight';
+
   return (
-    <div className="fixed inset-0 z-50 bg-[#0b141a] flex flex-col overflow-hidden select-none safe-area-shell">
+    <div
+      className={`fixed inset-0 z-50 bg-[#0b141a] flex flex-col overflow-hidden select-none safe-area-shell transition-shadow duration-300 ${
+        isLowLightFillActive
+          ? 'ring-8 ring-inset ring-amber-50/45 shadow-[inset_0_0_90px_rgba(255,248,230,0.38)]'
+          : ''
+      }`}
+    >
       {/* Authentic WhatsApp Translucent Top Header */}
       <div className="relative px-3 sm:px-5 pt-3 pb-2.5 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between gap-2 flex-shrink-0 z-20">
         <button
@@ -997,6 +1009,25 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                 title="Switch Camera"
               >
                 <SwitchCamera className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !selfLowLight;
+                  setSelfLowLight(next);
+                  if (isDirector && onSetVideoFilter) {
+                    onSetVideoFilter(currentUser.id, next ? 'lowlight' : 'none');
+                  }
+                }}
+                className={`p-2.5 sm:p-3 rounded-full transition-colors ${
+                  isLowLightFillActive
+                    ? 'bg-amber-300 text-[#111b21] shadow-lg'
+                    : 'bg-white/10 text-amber-200 hover:bg-white/20'
+                }`}
+                title={isLowLightFillActive ? 'Disable Low-Light Boost' : 'Enable Low-Light Boost & Screen Fill-Light'}
+              >
+                <Sun className="w-5 h-5" />
               </button>
             </>
           )}

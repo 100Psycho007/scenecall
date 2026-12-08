@@ -88,6 +88,7 @@ export interface Conversation {
 
 export type VideoFilterPreset =
   | 'none'
+  | 'lowlight'
   | 'cinematic'
   | 'noir'
   | 'warm'
