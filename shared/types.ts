@@ -86,6 +86,15 @@ export interface Conversation {
   participants?: string[]; // IDs
 }
 
+export type VideoFilterPreset =
+  | 'none'
+  | 'cinematic'
+  | 'noir'
+  | 'warm'
+  | 'cold'
+  | 'vintage'
+  | 'dramatic';
+
 export type CallType = 'one-to-one' | 'group';
 export type CallState = 'idle' | 'calling' | 'ringing' | 'connecting' | 'connected' | 'reconnecting' | 'ended';
 
@@ -110,6 +119,8 @@ export interface SignalingMessage {
     | 'pin-participant'
     | 'visibility-changed'
     | 'remote-mic-control'
+    | 'video-filter-update'
+    | 'session-terminated'
     | 'ping'
     | 'pong'
     | 'error';

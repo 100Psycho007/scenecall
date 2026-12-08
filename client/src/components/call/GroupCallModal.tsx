@@ -28,9 +28,11 @@ import {
   Camera,
   Volume2,
   VolumeX,
-  FolderOpen
+  FolderOpen,
+  Sparkles,
+  Power
 } from 'lucide-react';
-import { Participant, SlateMetadata, UserRole, NetworkEffectConfig } from '../../../shared/types.js';
+import { Participant, SlateMetadata, UserRole, NetworkEffectConfig, VideoFilterPreset } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
 import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
 import { PeerStatsSummary } from '../../webrtc/WebRTCManager.js';
@@ -57,6 +59,7 @@ interface GroupCallModalProps {
   callDuration: number;
   toasts: CallToast[];
   networkEffects: Record<string, NetworkEffectConfig>;
+  videoFilters?: Record<string, VideoFilterPreset>;
   isUsingFallbackMedia?: boolean;
   liveStats?: PeerStatsSummary | null;
   onEnableCameraAndMic?: () => Promise<void>;
@@ -67,6 +70,8 @@ interface GroupCallModalProps {
   onPinParticipant: (targetId: string | null) => void;
   onApplyNetworkPreset: (targetId: string, preset: 'mild' | 'moderate' | 'severe' | 'off') => void;
   onRemoteMicControl?: (targetId: string, muted: boolean) => void;
+  onSetVideoFilter?: (targetId: string, filter: VideoFilterPreset) => void;
+  onTerminateSession?: () => void;
   onNotify?: (message: string) => void;
   onToggleObserverMode: () => void;
   onOpenDirectorConsole: () => void;
@@ -74,13 +79,24 @@ interface GroupCallModalProps {
   onEndCall: () => void;
 }
 
+const MOVIE_FILTER_STYLES: Record<VideoFilterPreset, { label: string; cssFilter: string; tint?: string }> = {
+  none: { label: 'None', cssFilter: 'none' },
+  cinematic: { label: 'Cinema', cssFilter: 'contrast(1.12) saturate(1.15) brightness(0.97) sepia(0.08)' },
+  noir: { label: 'Noir', cssFilter: 'grayscale(1) contrast(1.35) brightness(0.92)' },
+  warm: { label: 'Warm', cssFilter: 'sepia(0.26) saturate(1.28) brightness(1.03) contrast(1.05)' },
+  cold: { label: 'Cold', cssFilter: 'saturate(0.68) contrast(1.15) brightness(0.95)', tint: 'rgba(20, 70, 130, 0.16)' },
+  vintage: { label: 'Vintage', cssFilter: 'sepia(0.36) contrast(1.08) saturate(0.85) brightness(0.96)', tint: 'rgba(120, 80, 30, 0.10)' },
+  dramatic: { label: 'Drama', cssFilter: 'contrast(1.32) saturate(0.82) brightness(0.88)' }
+};
+
 const VideoElement: React.FC<{
   stream: MediaStream;
   muted: boolean;
   mirror: boolean;
   volume?: number;
   lagProfile?: 'off' | 'mild' | 'moderate' | 'severe' | 'custom';
-}> = React.memo(({ stream, muted, mirror, volume = 1, lagProfile = 'off' }) => {
+  movieFilter?: VideoFilterPreset;
+}> = React.memo(({ stream, muted, mirror, volume = 1, lagProfile = 'off', movieFilter = 'none' }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isFrozen, setIsFrozen] = useState(false);
   const trackSignature = stream
@@ -158,18 +174,26 @@ const VideoElement: React.FC<{
     };
   }, [lagProfile, muted]);
 
-  const filterClass =
+  const lagFilterCss =
     lagProfile === 'severe'
       ? isFrozen
-        ? 'blur-[2.5px] contrast-90 saturate-75'
-        : 'blur-[1.2px]'
+        ? 'blur(2.5px) contrast(0.9) saturate(0.75)'
+        : 'blur(1.2px)'
       : lagProfile === 'moderate'
       ? isFrozen
-        ? 'blur-[1.5px]'
-        : 'blur-[0.5px]'
+        ? 'blur(1.5px)'
+        : 'blur(0.5px)'
       : lagProfile === 'mild' && isFrozen
-      ? 'blur-[0.8px]'
+      ? 'blur(0.8px)'
       : '';
+
+  const baseMovieCss = MOVIE_FILTER_STYLES[movieFilter]?.cssFilter || 'none';
+  const combinedFilter = [
+    baseMovieCss !== 'none' ? baseMovieCss : '',
+    lagFilterCss
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <video
@@ -177,8 +201,11 @@ const VideoElement: React.FC<{
       autoPlay
       playsInline
       muted={muted}
-      style={{ transform: mirror ? 'scaleX(-1) translateZ(0)' : 'translateZ(0)' }}
-      className={`w-full h-full object-cover ${filterClass}`}
+      style={{
+        transform: mirror ? 'scaleX(-1) translateZ(0)' : 'translateZ(0)',
+        filter: combinedFilter || undefined
+      }}
+      className="w-full h-full object-cover"
     />
   );
 });
@@ -199,6 +226,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   callDuration,
   toasts,
   networkEffects,
+  videoFilters = {},
   isUsingFallbackMedia = false,
   liveStats = null,
   onEnableCameraAndMic,
@@ -209,6 +237,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   onPinParticipant,
   onApplyNetworkPreset,
   onRemoteMicControl,
+  onSetVideoFilter,
+  onTerminateSession,
   onNotify,
   onToggleObserverMode,
   onOpenDirectorConsole,
@@ -502,6 +532,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     const lagCfg = networkEffects[participant.id];
     const lagProfile = lagCfg?.enabled ? lagCfg.profileName : 'off';
     const participantVol = participantVolumes[participant.id] ?? 1;
+    const movieFilter: VideoFilterPreset = videoFilters[participant.id] || 'none';
+    const filterTint = MOVIE_FILTER_STYLES[movieFilter]?.tint;
 
     return (
       <div
@@ -523,6 +555,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             mirror={isMe}
             volume={participantVol}
             lagProfile={lagProfile}
+            movieFilter={movieFilter}
           />
         ) : (
           <div className="flex flex-col items-center justify-center space-y-2 p-3">
@@ -537,6 +570,14 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               {participant.name}
             </span>
           </div>
+        )}
+
+        {/* Cinematic color-grade tint overlay (Cold / Vintage) */}
+        {filterTint && (
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ backgroundColor: filterTint, mixBlendMode: 'multiply' }}
+          />
         )}
 
         {/* WhatsApp-style Poor Connection pill when lag simulation is active */}
@@ -1203,6 +1244,35 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                     </div>
                   )}
 
+                  {/* Director Per-Person Cinematic Movie Filters */}
+                  {!p.isObserver && onSetVideoFilter && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#2a3942]/70">
+                      <span className="text-[11px] text-[#8696a0] flex items-center space-x-1">
+                        <Sparkles className="w-3 h-3 text-sky-400" />
+                        <span>Movie Filter</span>
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {(Object.keys(MOVIE_FILTER_STYLES) as VideoFilterPreset[]).map((fKey) => {
+                          const active = (videoFilters[p.id] || 'none') === fKey;
+                          return (
+                            <button
+                              key={fKey}
+                              type="button"
+                              onClick={() => onSetVideoFilter(p.id, fKey)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors ${
+                                active
+                                  ? 'bg-sky-500 text-[#111b21]'
+                                  : 'bg-[#111b21] text-[#8696a0] hover:text-white'
+                              }`}
+                            >
+                              {MOVIE_FILTER_STYLES[fKey].label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Director Per-Person Network Lag Controls */}
                   {!p.isObserver && (
                     <div className="flex items-center justify-between pt-1 border-t border-[#2a3942]/70">
@@ -1242,6 +1312,20 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               );
             })}
           </div>
+
+          {/* Director Terminate Session for Everyone Footer */}
+          {onTerminateSession && (
+            <div className="p-3 border-t border-[#2a3942] bg-[#182229] flex-shrink-0">
+              <button
+                type="button"
+                onClick={onTerminateSession}
+                className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 shadow-lg transition-colors"
+              >
+                <Power className="w-4 h-4" />
+                <span>End Session for Everyone</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

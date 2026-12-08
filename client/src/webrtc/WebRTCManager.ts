@@ -1,4 +1,4 @@
-import { Participant, SignalingMessage, SlateMetadata, NetworkEffectConfig, RecordingSession, UserRole } from '../../shared/types.js';
+import { Participant, SignalingMessage, SlateMetadata, NetworkEffectConfig, RecordingSession, UserRole, VideoFilterPreset } from '../../shared/types.js';
 import { getWsUrl, normalizeServerUrl } from '../config.js';
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected';
@@ -23,6 +23,8 @@ export interface WebRTCEvents {
     participants: Participant[];
   }) => void;
   onPinnedParticipantChanged?: (targetParticipantId: string | null) => void;
+  onVideoFilterChanged?: (targetParticipantId: string, filter: VideoFilterPreset) => void;
+  onSessionTerminated?: (terminatedBy: string) => void;
   onConnectionStateChanged?: (state: ConnectionState) => void;
   onRemoteStream: (participantId: string, stream: MediaStream) => void;
   onRemoteStreamRemoved: (participantId: string) => void;
@@ -462,6 +464,23 @@ export class WebRTCManager {
             isAudioMuted: Boolean(muted)
           });
         }
+        break;
+      }
+
+      case 'video-filter-update': {
+        const { targetParticipantId, filter } = msg.data || {};
+        if (targetParticipantId && filter) {
+          this.events.onVideoFilterChanged?.(targetParticipantId, filter as VideoFilterPreset);
+        }
+        break;
+      }
+
+      case 'session-terminated': {
+        const terminatedBy = msg.data?.terminatedBy || 'Director';
+        for (const peerId of Array.from(this.peerConnections.keys())) {
+          this.closePeerConnection(peerId);
+        }
+        this.events.onSessionTerminated?.(terminatedBy);
         break;
       }
 
@@ -985,6 +1004,20 @@ export class WebRTCManager {
     this.sendSignaling({
       type: 'remote-mic-control',
       data: { targetParticipantId, muted }
+    });
+  }
+
+  setParticipantVideoFilter(targetParticipantId: string, filter: VideoFilterPreset) {
+    this.sendSignaling({
+      type: 'video-filter-update',
+      data: { targetParticipantId, filter }
+    });
+  }
+
+  terminateSession() {
+    this.sendSignaling({
+      type: 'session-terminated',
+      data: {}
     });
   }
 

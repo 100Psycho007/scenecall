@@ -19,7 +19,8 @@ import {
   UserRole,
   SlateMetadata,
   RecordingSession,
-  NetworkEffectConfig
+  NetworkEffectConfig,
+  VideoFilterPreset
 } from '../shared/types.js';
 
 const STORAGE_USER_ID = 'scenecall_user_id';
@@ -150,6 +151,7 @@ export const App: React.FC = () => {
   const [isRecordingActive, setIsRecordingActive] = useState(false);
   const [recordingSessions, setRecordingSessions] = useState<RecordingSession[]>([]);
   const [networkEffects, setNetworkEffects] = useState<Record<string, NetworkEffectConfig>>({});
+  const [videoFilters, setVideoFilters] = useState<Record<string, VideoFilterPreset>>({});
 
   const webrtcManagerRef = useRef<WebRTCManager | null>(null);
 
@@ -258,6 +260,21 @@ export const App: React.FC = () => {
         },
         onPinnedParticipantChanged: (targetId) => {
           if (!cancelled) setGlobalPinnedId(targetId);
+        },
+        onVideoFilterChanged: (targetParticipantId, filter) => {
+          if (cancelled) return;
+          setVideoFilters((prev) => ({
+            ...prev,
+            [targetParticipantId]: filter
+          }));
+        },
+        onSessionTerminated: (terminatedBy) => {
+          if (cancelled) return;
+          setActiveCallType('none');
+          setIsCallMinimized(false);
+          setGlobalPinnedId(null);
+          setIsRecordingActive(false);
+          pushToast(`Session ended by ${terminatedBy}`, 'leave');
         },
         onRemoteStream: (participantId, stream) => {
           if (cancelled) return;
@@ -538,6 +555,17 @@ export const App: React.FC = () => {
     webrtcManagerRef.current?.setRemoteParticipantMicMuted(targetId, muted);
   };
 
+  const handleSetVideoFilter = (targetId: string, filter: VideoFilterPreset) => {
+    setVideoFilters((prev) => ({ ...prev, [targetId]: filter }));
+    webrtcManagerRef.current?.setParticipantVideoFilter(targetId, filter);
+  };
+
+  const handleTerminateSession = () => {
+    webrtcManagerRef.current?.terminateSession();
+    setActiveCallType('none');
+    setIsCallMinimized(false);
+  };
+
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
   const activeChatMessages = activeConversationId ? messages[activeConversationId] || [] : [];
   const inviteLink = activeConversationId ? getInviteLink(activeConversationId, serverUrl) : '';
@@ -665,6 +693,7 @@ export const App: React.FC = () => {
           callDuration={callDuration}
           toasts={toasts}
           networkEffects={networkEffects}
+          videoFilters={videoFilters}
           isUsingFallbackMedia={isUsingFallbackMedia}
           liveStats={liveStats}
           onEnableCameraAndMic={handleEnableCameraAndMic}
@@ -675,6 +704,8 @@ export const App: React.FC = () => {
           onPinParticipant={handlePinParticipant}
           onApplyNetworkPreset={handleApplyNetworkPreset}
           onRemoteMicControl={handleRemoteMicControl}
+          onSetVideoFilter={handleSetVideoFilter}
+          onTerminateSession={handleTerminateSession}
           onNotify={(msg) => pushToast(msg, 'info')}
           onToggleObserverMode={handleToggleObserverMode}
           onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}

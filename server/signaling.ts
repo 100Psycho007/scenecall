@@ -98,6 +98,14 @@ export class SignalingServer {
         this.handleRemoteMicControl(conn, msg);
         break;
 
+      case 'video-filter-update':
+        this.handleVideoFilterUpdate(conn, msg);
+        break;
+
+      case 'session-terminated':
+        this.handleSessionTerminated(conn);
+        break;
+
       case 'ping':
         conn.ws.send(JSON.stringify({ type: 'pong' }));
         break;
@@ -398,6 +406,46 @@ export class SignalingServer {
       senderId: conn.userId,
       data: { targetParticipantId, muted }
     });
+  }
+
+  private handleVideoFilterUpdate(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') {
+      this.send(conn.ws, { type: 'error', data: { message: 'Unauthorized: Only Director can apply movie filters' } });
+      return;
+    }
+    const { targetParticipantId, filter } = msg.data || {};
+    if (!targetParticipantId || !filter) return;
+
+    this.broadcastToRoom(conn.roomId, {
+      type: 'video-filter-update',
+      roomId: conn.roomId,
+      senderId: conn.userId,
+      data: { targetParticipantId, filter }
+    });
+  }
+
+  private handleSessionTerminated(conn: ClientConnection) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') {
+      this.send(conn.ws, { type: 'error', data: { message: 'Unauthorized: Only Director can terminate the session' } });
+      return;
+    }
+
+    const roomId = conn.roomId;
+    const directorName = conn.participant.name;
+
+    // Broadcast to EVERY participant in the room (including Director)
+    for (const client of this.clients.values()) {
+      if (client.roomId === roomId && client.ws.readyState === WebSocket.OPEN) {
+        this.send(client.ws, {
+          type: 'session-terminated',
+          roomId,
+          senderId: conn.userId,
+          data: { terminatedBy: directorName, timestamp: Date.now() }
+        });
+      }
+    }
   }
 
   private handleChatMessage(conn: ClientConnection, msg: SignalingMessage) {
