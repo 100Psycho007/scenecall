@@ -10,12 +10,16 @@ import {
   PinOff,
   Radio, 
   Lock,
-  Volume2
+  Volume2,
+  Share2,
+  Check
 } from 'lucide-react';
 import { Participant, SlateMetadata } from '../../../shared/types.js';
 
 interface GroupCallModalProps {
   roomName: string;
+  roomCode?: string;
+  inviteLink?: string;
   participants: Participant[];
   currentUserId: string;
   localStream: MediaStream | null;
@@ -31,6 +35,8 @@ interface GroupCallModalProps {
 
 export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   roomName,
+  roomCode,
+  inviteLink,
   participants,
   currentUserId,
   localStream,
@@ -47,6 +53,30 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [pinnedParticipantId, setPinnedParticipantId] = useState<string | null>(null);
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  const handleShareInvite = async () => {
+    if (!inviteLink) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Join ${roomName} on SceneCall`,
+          text: `Join my call! Room Code: ${roomCode || ''}`,
+          url: inviteLink
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      window.prompt('Copy invite link:', inviteLink);
+    }
+  };
 
   // Filter out private observers for on-camera realism
   const onCameraParticipants = participants.filter(p => !p.isObserver);
@@ -100,15 +130,29 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           </div>
         </div>
 
-        {/* Take Recording Indicator */}
-        {isRecordingActive && activeTakeSlate && (
-          <div className="bg-red-600/90 text-white px-3.5 py-1.5 rounded-lg flex items-center space-x-2 shadow-lg backdrop-blur animate-pulse border border-red-400/50">
-            <Radio className="w-4 h-4 text-white" />
-            <div className="text-xs font-bold tracking-wider uppercase font-mono">
-              REC • {activeTakeSlate.scene} | T{activeTakeSlate.take}
+        <div className="flex items-center space-x-2">
+          {inviteLink && (
+            <button
+              type="button"
+              onClick={handleShareInvite}
+              className="bg-[#00a884]/90 hover:bg-[#06cf9c] text-[#111b21] px-3 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-semibold shadow-lg transition-colors"
+              title="Share Invite Link"
+            >
+              {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+              <span>{copiedInvite ? 'Copied!' : roomCode ? `Invite • ${roomCode}` : 'Invite'}</span>
+            </button>
+          )}
+
+          {/* Take Recording Indicator */}
+          {isRecordingActive && activeTakeSlate && (
+            <div className="bg-red-600/90 text-white px-3.5 py-1.5 rounded-lg flex items-center space-x-2 shadow-lg backdrop-blur animate-pulse border border-red-400/50">
+              <Radio className="w-4 h-4 text-white" />
+              <div className="text-xs font-bold tracking-wider uppercase font-mono">
+                REC • {activeTakeSlate.scene} | T{activeTakeSlate.take}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Main Grid View */}

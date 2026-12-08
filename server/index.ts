@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import cors from 'cors';
@@ -29,6 +30,7 @@ const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const takeId = String(req.params.takeId);
     const dest = path.join(uploadDir, takeId);
+    fs.mkdirSync(dest, { recursive: true });
     cb(null, dest);
   },
   filename: (_req, file, cb) => {
@@ -115,15 +117,24 @@ app.get('/api/network-effects/presets', (_req, res) => {
   res.json({ presets: NETWORK_PRESETS });
 });
 
-// Production Client Static Serving
-if (process.env.NODE_ENV === 'production') {
-  app.use(express.static(path.resolve(process.cwd(), 'dist')));
-  app.get('*', (_req, res) => {
-    res.sendFile(path.resolve(process.cwd(), 'dist', 'index.html'));
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'scenecall', timestamp: Date.now() });
+});
+
+// Production Client Static Serving (serve dist/ whenever built)
+const distDir = path.resolve(process.cwd(), 'dist');
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/ws')) {
+      return next();
+    }
+    res.sendFile(path.join(distDir, 'index.html'));
   });
 }
 
-const PORT = process.env.PORT || 3001;
-server.listen(PORT, () => {
-  console.log(`[SceneCall Server] Running on http://localhost:${PORT}`);
+const PORT = Number(process.env.PORT) || 3001;
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[SceneCall Server] Running on http://0.0.0.0:${PORT}`);
 });

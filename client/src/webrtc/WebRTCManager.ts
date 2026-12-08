@@ -1,7 +1,14 @@
 import { Participant, SignalingMessage, SlateMetadata, NetworkEffectConfig, RecordingSession } from '../../shared/types.js';
+import { getWsUrl, normalizeServerUrl } from '../config.js';
+
+export type ConnectionState = 'disconnected' | 'connecting' | 'connected';
 
 export interface WebRTCEvents {
   onParticipantsUpdated: (participants: Participant[]) => void;
+  onParticipantJoined?: (participant: Participant) => void;
+  onParticipantLeft?: (participantId: string) => void;
+  onParticipantStateChanged?: (participantId: string, updates: Partial<Participant>) => void;
+  onConnectionStateChanged?: (state: ConnectionState) => void;
   onRemoteStream: (participantId: string, stream: MediaStream) => void;
   onRemoteStreamRemoved: (participantId: string) => void;
   onActiveSpeakerChanged: (speakerId: string | null) => void;
@@ -14,8 +21,13 @@ export interface WebRTCEvents {
 export class WebRTCManager {
   private localStream: MediaStream | null = null;
   private peerConnections: Map<string, RTCPeerConnection> = new Map();
+  private pendingIceCandidates: Map<string, RTCIceCandidateInit[]> = new Map();
   private remoteStreams: Map<string, MediaStream> = new Map();
   private ws: WebSocket | null = null;
+  private serverUrl: string = '';
+  private isCleanedUp: boolean = false;
+  private reconnectTimer: any = null;
+  private lastToken?: string;
   private audioContext: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private audioLevelCheckInterval: number | null = null;
@@ -144,14 +156,30 @@ export class WebRTCManager {
     }, this.HOLD_TIME_MS);
   }
 
-  connectSignaling(roomId: string, token?: string) {
+  connectSignaling(roomId: string, token?: string, serverUrl?: string) {
     this.currentRoomId = roomId;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    this.lastToken = token;
+    this.isCleanedUp = false;
+    if (serverUrl) {
+      this.serverUrl = normalizeServerUrl(serverUrl);
+    }
 
-    this.ws = new WebSocket(wsUrl);
+    const wsUrl = this.serverUrl
+      ? getWsUrl(this.serverUrl)
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+
+    this.events.onConnectionStateChanged?.('connecting');
+
+    try {
+      this.ws = new WebSocket(wsUrl);
+    } catch (err) {
+      this.events.onConnectionStateChanged?.('disconnected');
+      this.events.onError(`Failed to open WebSocket to ${wsUrl}`);
+      return;
+    }
 
     this.ws.onopen = () => {
+      this.events.onConnectionStateChanged?.('connected');
       this.sendSignaling({
         type: 'join-room',
         roomId,
@@ -168,6 +196,17 @@ export class WebRTCManager {
         this.handleSignalingMessage(msg);
       } catch (err) {
         console.error('Signaling parse error:', err);
+      }
+    };
+
+    this.ws.onclose = () => {
+      this.events.onConnectionStateChanged?.('disconnected');
+      if (!this.isCleanedUp) {
+        this.reconnectTimer = setTimeout(() => {
+          if (!this.isCleanedUp) {
+            this.connectSignaling(this.currentRoomId, this.lastToken, this.serverUrl);
+          }
+        }, 3000);
       }
     };
 
@@ -194,6 +233,7 @@ export class WebRTCManager {
       case 'participant-joined': {
         const newParticipant: Participant = msg.data.participant;
         if (newParticipant.id !== this.currentParticipant.id) {
+          this.events.onParticipantJoined?.(newParticipant);
           if (!newParticipant.isObserver) {
             await this.createPeerConnection(newParticipant.id, false);
           }
@@ -204,6 +244,17 @@ export class WebRTCManager {
       case 'participant-left': {
         const participantId = msg.data.participantId;
         this.closePeerConnection(participantId);
+        this.events.onParticipantLeft?.(participantId);
+        break;
+      }
+
+      case 'mute-state-changed': {
+        if (msg.senderId && msg.data) {
+          this.events.onParticipantStateChanged?.(msg.senderId, {
+            isAudioMuted: msg.data.isAudioMuted,
+            isVideoMuted: msg.data.isVideoMuted
+          });
+        }
         break;
       }
 
@@ -212,6 +263,7 @@ export class WebRTCManager {
         const senderId = msg.senderId!;
         const pc = await this.getOrCreatePeerConnection(senderId, false);
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await this.flushIceCandidates(senderId, pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.sendSignaling({
@@ -228,6 +280,7 @@ export class WebRTCManager {
         const pc = this.peerConnections.get(senderId);
         if (pc) {
           await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await this.flushIceCandidates(senderId, pc);
         }
         break;
       }
@@ -236,8 +289,14 @@ export class WebRTCManager {
         const { candidate } = msg.data;
         const senderId = msg.senderId!;
         const pc = this.peerConnections.get(senderId);
-        if (pc && candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        if (candidate) {
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } else {
+            const list = this.pendingIceCandidates.get(senderId) || [];
+            list.push(candidate);
+            this.pendingIceCandidates.set(senderId, list);
+          }
         }
         break;
       }
@@ -329,12 +388,26 @@ export class WebRTCManager {
     return this.createPeerConnection(remoteUserId, isInitiator);
   }
 
+  private async flushIceCandidates(remoteUserId: string, pc: RTCPeerConnection) {
+    const queued = this.pendingIceCandidates.get(remoteUserId);
+    if (!queued || queued.length === 0) return;
+    this.pendingIceCandidates.delete(remoteUserId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (e) {
+        console.warn('Queued ICE candidate error:', e);
+      }
+    }
+  }
+
   private closePeerConnection(remoteUserId: string) {
     const pc = this.peerConnections.get(remoteUserId);
     if (pc) {
       pc.close();
       this.peerConnections.delete(remoteUserId);
     }
+    this.pendingIceCandidates.delete(remoteUserId);
     this.remoteStreams.delete(remoteUserId);
     this.events.onRemoteStreamRemoved(remoteUserId);
   }
@@ -471,7 +544,8 @@ export class WebRTCManager {
     formData.append('offsetMs', '0');
 
     try {
-      await fetch(`/api/recordings/${takeId}/upload`, {
+      const base = this.serverUrl || '';
+      await fetch(`${base}/api/recordings/${takeId}/upload`, {
         method: 'POST',
         body: formData
       });
@@ -539,6 +613,11 @@ export class WebRTCManager {
   }
 
   cleanup() {
+    this.isCleanedUp = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.audioLevelCheckInterval) {
       clearInterval(this.audioLevelCheckInterval);
     }
@@ -554,6 +633,7 @@ export class WebRTCManager {
       pc.close();
     }
     this.peerConnections.clear();
+    this.pendingIceCandidates.clear();
     if (this.ws) {
       this.ws.close();
     }

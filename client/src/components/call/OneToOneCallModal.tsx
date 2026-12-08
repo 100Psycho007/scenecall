@@ -13,10 +13,12 @@ import {
   Minimize2,
   Clapperboard,
   Disc,
-  Download
+  Download,
+  Settings
 } from 'lucide-react';
 import { Participant, SlateMetadata } from '../../../shared/types.js';
 import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
+import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
 
 interface OneToOneCallModalProps {
   remoteParticipant: Participant;
@@ -49,8 +51,13 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
   const [pipPosition, setPipPosition] = useState<'top-right' | 'bottom-right' | 'top-left' | 'bottom-left'>('top-right');
   const [isCallerRecording, setIsCallerRecording] = useState(false);
   const [callerRecordingDownloadUrl, setCallerRecordingDownloadUrl] = useState<string | null>(null);
+  const [recordingQuality, setRecordingQuality] = useState<VideoQualityPreset>('720p');
+  const [recordingMode, setRecordingMode] = useState<'video' | 'audio'>('video');
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [savedFilename, setSavedFilename] = useState<string>('');
 
   const audioRecorderRef = useRef<MultiTrackAudioRecorder | null>(null);
+  const videoRecorderRef = useRef<CallVideoRecorder | null>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
 
@@ -92,31 +99,46 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
     setIsVideoMuted(muted);
   };
 
-  const handleToggleAudioRecording = async () => {
+  const handleToggleCallRecording = async () => {
     if (isCallerRecording) {
-      if (audioRecorderRef.current) {
+      if (recordingMode === 'video' && videoRecorderRef.current) {
+        const { url, filename } = await videoRecorderRef.current.stopRecording();
+        setCallerRecordingDownloadUrl(url);
+        setSavedFilename(filename);
+        setIsCallerRecording(false);
+      } else if (audioRecorderRef.current) {
         const { url } = await audioRecorderRef.current.stopRecording();
         setCallerRecordingDownloadUrl(url);
+        setSavedFilename(`scenecall-audio-${Date.now()}.webm`);
         setIsCallerRecording(false);
       }
     } else {
-      if (localStream) {
-        const recorder = new MultiTrackAudioRecorder({
-          sampleRate: 48000,
-          audioBitsPerSecond: 192000
-        });
-
-        const remoteMap = new Map<string, MediaStream>();
-        if (remoteStream) {
-          remoteMap.set(remoteParticipant.id, remoteStream);
+      if (recordingMode === 'video') {
+        const streamToRecord = remoteStream || localStream;
+        if (streamToRecord) {
+          const vRecorder = new CallVideoRecorder(recordingQuality);
+          const started = vRecorder.startRecording(streamToRecord);
+          if (started) {
+            videoRecorderRef.current = vRecorder;
+            setIsCallerRecording(true);
+            setCallerRecordingDownloadUrl(null);
+          }
         }
-
-        recorder.initializeMixer(localStream, remoteMap);
-        const started = recorder.startRecording();
-        if (started) {
-          audioRecorderRef.current = recorder;
-          setIsCallerRecording(true);
-          setCallerRecordingDownloadUrl(null);
+      } else {
+        if (localStream) {
+          const recorder = new MultiTrackAudioRecorder({
+            sampleRate: 48000,
+            audioBitsPerSecond: 192000
+          });
+          const remoteMap = new Map<string, MediaStream>();
+          if (remoteStream) remoteMap.set(remoteParticipant.id, remoteStream);
+          recorder.initializeMixer(localStream, remoteMap);
+          const started = recorder.startRecording();
+          if (started) {
+            audioRecorderRef.current = recorder;
+            setIsCallerRecording(true);
+            setCallerRecordingDownloadUrl(null);
+          }
         }
       }
     }
@@ -273,26 +295,44 @@ export const OneToOneCallModal: React.FC<OneToOneCallModalProps> = ({
             {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
 
-          {/* High-Fidelity Call Audio Recorder (Both Me & Remote) */}
-          <button
-            onClick={handleToggleAudioRecording}
-            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-              isCallerRecording 
-                ? 'bg-red-600 text-white animate-pulse shadow-lg ring-2 ring-red-400' 
-                : 'bg-white/10 hover:bg-white/20 text-white'
-            }`}
-            title={isCallerRecording ? "Stop Recording Call Audio" : "Record Both Sides of Call Audio (High Quality)"}
-          >
-            <Disc className="w-5 h-5" />
-          </button>
+          {/* Call Recording Button (Video + Audio) */}
+          <div className="relative">
+            <button
+              onClick={handleToggleCallRecording}
+              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all active:scale-95 ${
+                isCallerRecording 
+                  ? 'bg-red-600 text-white animate-pulse shadow-lg ring-2 ring-red-400' 
+                  : 'bg-white/10 hover:bg-white/20 text-white'
+              }`}
+              title={isCallerRecording ? "Stop Recording" : `Record ${recordingMode === 'video' ? 'Video' : 'Audio'} (${recordingQuality})`}
+            >
+              <Disc className="w-5 h-5" />
+            </button>
+            {isCallerRecording && (
+              <span className="absolute -top-1 -right-1 bg-red-600 text-[9px] font-bold px-1 rounded-full text-white uppercase">
+                {recordingQuality}
+              </span>
+            )}
+          </div>
 
-          {/* Download Recorded Audio File if Available */}
+          {/* Quality & Mode Picker Button */}
+          {!isCallerRecording && (
+            <button
+              onClick={() => setShowQualityMenu(!showQualityMenu)}
+              className="w-12 h-12 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white flex items-center justify-center transition-all relative"
+              title="Select Recording Quality & Mode"
+            >
+              <Settings className="w-5 h-5" />
+            </button>
+          )}
+
+          {/* Download Recorded File if Available */}
           {callerRecordingDownloadUrl && (
             <a
               href={callerRecordingDownloadUrl}
-              download={`scenecall-audio-${Date.now()}.webm`}
-              className="w-12 h-12 rounded-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white flex items-center justify-center shadow-lg transition-all"
-              title="Save Recorded Audio (High Quality Opus)"
+              download={savedFilename || `scenecall-${Date.now()}.webm`}
+              className="w-12 h-12 rounded-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white flex items-center justify-center shadow-lg transition-all animate-bounce"
+              title="Save Recorded Call (Tap to Download)"
             >
               <Download className="w-5 h-5" />
             </a>

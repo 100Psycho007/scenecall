@@ -1,0 +1,10 @@
+node_modules
+android
+ios
+dist-electron
+recordings
+screenshots
+rea_analysis
+.git
+*.apk
+*.log

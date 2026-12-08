@@ -5,3 +5,10 @@ dist-electron/
 rea_analysis/pulled/
 *.log
 recordings/
+android/local.properties
+android/build/
+android/app/build/
+android/.gradle/
+android/capacitor-cordova-android-plugins/build/
+screenshots/
+rea_analysis/

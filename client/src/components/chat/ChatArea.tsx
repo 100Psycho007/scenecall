@@ -1,38 +1,48 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Video, 
-  Phone, 
-  Search, 
-  MoreVertical, 
-  Smile, 
-  Paperclip, 
-  Mic, 
-  Send, 
-  Check, 
+import {
+  Video,
+  Phone,
+  Send,
+  Check,
   CheckCheck,
   Lock,
-  ArrowLeft
+  ArrowLeft,
+  Share2,
+  Copy,
+  Clapperboard
 } from 'lucide-react';
 import { Conversation, ChatMessage, Participant } from '../../../shared/types.js';
+import { ConnectionState } from '../../webrtc/WebRTCManager.js';
 
 interface ChatAreaProps {
   conversation: Conversation;
   messages: ChatMessage[];
   currentUser: Participant;
+  participants: Participant[];
+  connectionState: ConnectionState;
+  inviteLink: string;
   onSendMessage: (text: string) => void;
   onStartCall: (isGroup: boolean) => void;
+  onOpenDirectorConsole?: () => void;
   onBack?: () => void;
+  className?: string;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
   conversation,
   messages,
   currentUser,
+  participants,
+  connectionState,
+  inviteLink,
   onSendMessage,
   onStartCall,
-  onBack
+  onOpenDirectorConsole,
+  onBack,
+  className = ''
 }) => {
   const [inputText, setInputText] = useState('');
+  const [copied, setCopied] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -46,114 +56,174 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInputText('');
   };
 
+  const handleShareInvite = async () => {
+    const shareText = `Join my SceneCall video call!\nRoom Code: ${conversation.id}\nLink: ${inviteLink}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Join ${conversation.name} on SceneCall`,
+          text: shareText,
+          url: inviteLink
+        });
+        return;
+      } catch {
+        // User cancelled or share unsupported, fall back to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt('Copy invite link:', inviteLink);
+    }
+  };
+
   const formatMessageTime = (timestamp: number) => {
     return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
 
+  const getInitials = (name: string) => {
+    const parts = name.trim().split(/\s+/);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return name.slice(0, 2).toUpperCase() || 'SC';
+  };
+
+  const participantNames = participants.map(p => p.name).join(', ');
+  const subtitle =
+    connectionState !== 'connected'
+      ? `Connecting to room ${conversation.id}...`
+      : participants.length > 1
+      ? `${participants.length} online: ${participantNames}`
+      : `Room ${conversation.id} • Tap Invite to add people`;
+
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#0b141a] relative select-none">
-      {/* WhatsApp Top Chat Header */}
-      <div className="h-16 px-4 bg-wa-surface-dark flex items-center justify-between border-b border-wa-border-dark z-10 flex-shrink-0">
-        <div className="flex items-center space-x-3 cursor-pointer">
+    <div className={`flex-1 flex flex-col h-full bg-[#0b141a] relative select-none min-w-0 ${className}`}>
+      {/* Top Chat Header */}
+      <div className="h-16 px-3 md:px-4 bg-wa-surface-dark flex items-center justify-between border-b border-wa-border-dark z-10 flex-shrink-0">
+        <div className="flex items-center space-x-2.5 min-w-0">
           {onBack && (
-            <button onClick={onBack} className="md:hidden p-1 mr-1 text-wa-text-secondary-dark hover:text-wa-text-primary-dark">
+            <button
+              type="button"
+              onClick={onBack}
+              className="md:hidden p-1.5 text-wa-text-secondary-dark hover:text-wa-text-primary-dark rounded-full"
+              title="Back to Rooms"
+            >
               <ArrowLeft className="w-5 h-5" />
             </button>
           )}
-          <img
-            src={conversation.avatar}
-            alt={conversation.name}
-            className="w-10 h-10 rounded-full object-cover"
-          />
-          <div className="flex flex-col">
-            <span className="font-semibold text-wa-text-primary-dark text-sm">
+          <div className="w-10 h-10 rounded-full bg-[#00a884]/15 border border-[#00a884]/40 flex items-center justify-center text-sm font-bold text-[#00a884] flex-shrink-0">
+            {getInitials(conversation.name)}
+          </div>
+          <div className="flex flex-col min-w-0">
+            <span className="font-semibold text-wa-text-primary-dark text-sm truncate">
               {conversation.name}
             </span>
-            <span className="text-xs text-wa-text-secondary-dark">
-              {conversation.isGroup ? 'Emma, Marcus, Sarah, Director' : 'online • SceneCall Encrypted'}
+            <span className="text-xs text-wa-text-secondary-dark truncate">
+              {subtitle}
             </span>
           </div>
         </div>
 
-        {/* Call Shortcuts & Actions */}
-        <div className="flex items-center space-x-3 text-wa-text-secondary-dark">
+        {/* Call & Invite Actions */}
+        <div className="flex items-center space-x-1 md:space-x-2 text-wa-text-secondary-dark flex-shrink-0">
           <button
-            onClick={() => onStartCall(conversation.isGroup)}
-            className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-teal-dark rounded-full transition-colors"
+            type="button"
+            onClick={handleShareInvite}
+            className="flex items-center space-x-1 px-2.5 py-1.5 rounded-full bg-[#00a884]/15 text-[#00a884] hover:bg-[#00a884]/25 text-xs font-medium transition-colors"
+            title="Share Invite Link & Room Code"
+          >
+            {copied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{copied ? 'Copied!' : 'Invite'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onStartCall(true)}
+            className="p-2 hover:bg-wa-surface-dark-active text-[#00a884] rounded-full transition-colors"
             title="Start Video Call"
           >
             <Video className="w-5 h-5" />
           </button>
+
           <button
-            onClick={() => onStartCall(conversation.isGroup)}
+            type="button"
+            onClick={() => onStartCall(false)}
             className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-teal-dark rounded-full transition-colors"
-            title="Start Audio Call"
+            title="Start 1-to-1 Call"
           >
             <Phone className="w-4 h-4" />
           </button>
-          <div className="w-[1px] h-5 bg-wa-border-dark hidden sm:block" />
-          <button className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-text-primary-dark rounded-full transition-colors hidden sm:block">
-            <Search className="w-5 h-5" />
-          </button>
-          <button className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-text-primary-dark rounded-full transition-colors">
-            <MoreVertical className="w-5 h-5" />
-          </button>
+
+          {currentUser.role === 'director' && onOpenDirectorConsole && (
+            <button
+              type="button"
+              onClick={onOpenDirectorConsole}
+              className="p-2 text-amber-400 hover:bg-wa-surface-dark-active rounded-full transition-colors"
+              title="Director Console"
+            >
+              <Clapperboard className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Messages Canvas with WhatsApp Doodle Background */}
-      <div className="flex-1 overflow-y-auto px-4 md:px-12 py-4 space-y-2 wa-chat-bg">
-        {/* End to end encryption pill */}
+      {/* Invite Banner when alone in room */}
+      {participants.length <= 1 && (
+        <div className="bg-[#182229] border-b border-wa-border-dark px-4 py-2 flex items-center justify-between gap-2 text-xs">
+          <div className="text-wa-text-secondary-dark truncate">
+            Share code <span className="font-mono font-bold text-[#00a884]">{conversation.id}</span> so others can join this call
+          </div>
+          <button
+            type="button"
+            onClick={handleShareInvite}
+            className="flex items-center space-x-1 text-[#00a884] hover:underline font-medium flex-shrink-0"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>{copied ? 'Copied!' : 'Copy Link'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Messages Canvas */}
+      <div className="flex-1 overflow-y-auto px-3 md:px-10 py-4 space-y-2 wa-chat-bg">
         <div className="flex justify-center my-2">
           <div className="bg-[#182229] border border-wa-border-dark text-[#ffd279] text-[11px] px-3 py-1.5 rounded-lg flex items-center space-x-1.5 shadow-sm max-w-md text-center">
             <Lock className="w-3.5 h-3.5 flex-shrink-0" />
-            <span>Messages and calls are end-to-end encrypted. Sync enabled for authorized takes.</span>
+            <span>Room {conversation.id} is live. Tap the video icon above to start calling.</span>
           </div>
         </div>
 
-        {/* Date Divider */}
-        <div className="flex justify-center my-3">
-          <span className="bg-[#182229] text-wa-text-secondary-dark text-[11px] font-medium px-2.5 py-1 rounded-md shadow-sm uppercase tracking-wide">
-            Today
-          </span>
-        </div>
-
-        {/* Message Bubbles */}
         {messages.map((msg) => {
-          const isMe = msg.senderId === currentUser.id || msg.isOutgoing;
+          const isMe = msg.senderId === currentUser.id;
           return (
             <div
               key={msg.id}
               className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
             >
               <div
-                className={`max-w-[85%] md:max-w-[65%] rounded-lg px-3 py-1.5 shadow-sm text-sm relative group ${
+                className={`max-w-[85%] md:max-w-[65%] rounded-lg px-3 py-1.5 shadow-sm text-sm relative ${
                   isMe
                     ? 'bg-wa-bubble-out text-wa-text-primary-dark rounded-tr-none'
                     : 'bg-wa-bubble-in text-wa-text-primary-dark rounded-tl-none'
                 }`}
               >
-                {/* Group Sender Name */}
-                {conversation.isGroup && !isMe && (
+                {!isMe && (
                   <div className="text-[12px] font-medium text-emerald-400 mb-0.5">
                     {msg.senderName}
                   </div>
                 )}
 
-                {/* Message Text */}
                 <p className="leading-relaxed break-words whitespace-pre-wrap pr-14 text-[13.5px]">
                   {msg.text}
                 </p>
 
-                {/* Timestamp & Delivery Indicators */}
                 <div className="absolute bottom-1 right-2 flex items-center space-x-1 text-[10px] text-wa-text-secondary-dark/80">
                   <span>{formatMessageTime(msg.timestamp)}</span>
                   {isMe && (
                     <span className="inline-flex">
                       {msg.status === 'read' ? (
                         <CheckCheck className="w-3.5 h-3.5 text-wa-blue-tick" />
-                      ) : msg.status === 'delivered' ? (
-                        <CheckCheck className="w-3.5 h-3.5 text-wa-text-secondary-dark" />
                       ) : (
                         <Check className="w-3.5 h-3.5 text-wa-text-secondary-dark" />
                       )}
@@ -167,44 +237,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Message Composer Footer */}
-      <form onSubmit={handleSend} className="h-16 px-4 bg-wa-surface-dark flex items-center space-x-2 z-10 flex-shrink-0">
-        <button
-          type="button"
-          className="p-2 text-wa-text-secondary-dark hover:text-wa-text-primary-dark rounded-full transition-colors"
-        >
-          <Smile className="w-6 h-6" />
-        </button>
-        <button
-          type="button"
-          className="p-2 text-wa-text-secondary-dark hover:text-wa-text-primary-dark rounded-full transition-colors"
-        >
-          <Paperclip className="w-5 h-5" />
-        </button>
-
+      {/* Composer */}
+      <form
+        onSubmit={handleSend}
+        className="px-3 py-2.5 bg-wa-surface-dark border-t border-wa-border-dark flex items-center space-x-2 flex-shrink-0"
+      >
         <input
           type="text"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           placeholder="Type a message"
-          className="flex-1 bg-wa-bg-dark text-sm text-wa-text-primary-dark placeholder-wa-text-secondary-dark rounded-lg px-4 py-2.5 outline-none border border-transparent focus:border-wa-border-dark"
+          className="flex-1 bg-[#2a3942] rounded-full px-4 py-2 text-sm text-wa-text-primary-dark placeholder-wa-text-secondary-dark outline-none"
         />
-
-        {inputText.trim() ? (
-          <button
-            type="submit"
-            className="p-2.5 bg-wa-teal-dark hover:bg-wa-teal-dark/90 text-wa-bg-dark rounded-full transition-colors flex items-center justify-center shadow"
-          >
-            <Send className="w-4 h-4 ml-0.5" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="p-2.5 text-wa-text-secondary-dark hover:text-wa-text-primary-dark rounded-full transition-colors"
-          >
-            <Mic className="w-5 h-5" />
-          </button>
-        )}
+        <button
+          type="submit"
+          disabled={!inputText.trim()}
+          className="p-2.5 rounded-full bg-[#00a884] hover:bg-[#06cf9c] disabled:opacity-40 text-[#111b21] transition-colors flex-shrink-0"
+          title="Send Message"
+        >
+          <Send className="w-4 h-4" />
+        </button>
       </form>
     </div>
   );
