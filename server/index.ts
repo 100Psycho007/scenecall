@@ -109,6 +109,41 @@ app.post('/api/recordings/:takeId/upload', upload.single('media'), (req, res) =>
   res.json({ success: true, path: file.path, size: file.size });
 });
 
+// Quick recording save & attachment download (works reliably in Android WebView & iOS Safari)
+const quickRecDir = path.join(uploadDir, 'quick');
+const quickStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdirSync(quickRecDir, { recursive: true });
+    cb(null, quickRecDir);
+  },
+  filename: (_req, file, cb) => {
+    const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${safe}`);
+  }
+});
+const quickUpload = multer({ storage: quickStorage });
+
+app.post('/api/recordings/quick', quickUpload.single('media'), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: 'No media file uploaded' });
+  }
+  const filename = req.file.filename;
+  res.json({
+    ok: true,
+    filename,
+    downloadPath: `/api/recordings/download/${encodeURIComponent(filename)}`
+  });
+});
+
+app.get('/api/recordings/download/:filename', (req, res) => {
+  const safeName = path.basename(String(req.params.filename));
+  const fullPath = path.join(quickRecDir, safeName);
+  if (!fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'Recording not found' });
+  }
+  res.download(fullPath, safeName);
+});
+
 // Serve recorded media files
 app.use('/api/recordings/media', express.static(uploadDir));
 

@@ -1,5 +1,6 @@
-const { app, BrowserWindow, session, ipcMain } = require('electron');
+const { app, BrowserWindow, session, ipcMain, shell } = require('electron');
 const path = require('path');
+const fs = require('fs');
 
 let mainWindow = null;
 
@@ -30,6 +31,14 @@ function createWindow() {
     }
   });
 
+  // Auto-save any browser downloads cleanly into Downloads\SceneCall
+  session.defaultSession.on('will-download', (_event, item) => {
+    const downloadsDir = path.join(app.getPath('downloads'), 'SceneCall');
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const safeName = item.getFilename().replace(/[^a-zA-Z0-9._-]/g, '_');
+    item.setSavePath(path.join(downloadsDir, safeName));
+  });
+
   // Load production dist or local dev server
   const isDev = process.env.NODE_ENV === 'development';
   if (isDev) {
@@ -42,6 +51,27 @@ function createWindow() {
     mainWindow = null;
   });
 }
+
+// IPC: Save recorded Blob directly to Downloads\SceneCall
+ipcMain.handle('save-recording', async (_event, { filename, buffer }) => {
+  try {
+    const downloadsDir = path.join(app.getPath('downloads'), 'SceneCall');
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const safeName = String(filename || `scenecall-${Date.now()}.webm`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const fullPath = path.join(downloadsDir, safeName);
+    fs.writeFileSync(fullPath, Buffer.from(buffer));
+    return { ok: true, path: fullPath, filename: safeName };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('open-downloads-folder', async () => {
+  const downloadsDir = path.join(app.getPath('downloads'), 'SceneCall');
+  fs.mkdirSync(downloadsDir, { recursive: true });
+  await shell.openPath(downloadsDir);
+  return { ok: true };
+});
 
 app.whenReady().then(() => {
   createWindow();

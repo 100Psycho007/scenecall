@@ -94,6 +94,10 @@ export class SignalingServer {
         this.handleVisibilityChanged(conn, msg);
         break;
 
+      case 'remote-mic-control':
+        this.handleRemoteMicControl(conn, msg);
+        break;
+
       case 'ping':
         conn.ws.send(JSON.stringify({ type: 'pong' }));
         break;
@@ -373,6 +377,27 @@ export class SignalingServer {
         });
       }
     }
+  }
+
+  private handleRemoteMicControl(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') {
+      this.send(conn.ws, { type: 'error', data: { message: 'Unauthorized: Only Director can control participant mics' } });
+      return;
+    }
+    const { targetParticipantId, muted } = msg.data || {};
+    if (!targetParticipantId || typeof muted !== 'boolean') return;
+
+    roomManager.updateParticipantState(conn.roomId, targetParticipantId, {
+      isAudioMuted: muted
+    });
+
+    this.broadcastToRoom(conn.roomId, {
+      type: 'remote-mic-control',
+      roomId: conn.roomId,
+      senderId: conn.userId,
+      data: { targetParticipantId, muted }
+    });
   }
 
   private handleChatMessage(conn: ClientConnection, msg: SignalingMessage) {

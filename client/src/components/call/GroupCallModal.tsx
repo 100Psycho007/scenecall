@@ -25,7 +25,10 @@ import {
   WifiOff,
   ChevronDown,
   Activity,
-  Camera
+  Camera,
+  Volume2,
+  VolumeX,
+  FolderOpen
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole, NetworkEffectConfig } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
@@ -42,6 +45,7 @@ interface GroupCallModalProps {
   roomName: string;
   roomCode?: string;
   inviteLink?: string;
+  serverUrl?: string;
   participants: Participant[];
   currentUser: Participant;
   localStream: MediaStream | null;
@@ -62,6 +66,8 @@ interface GroupCallModalProps {
   onChangeParticipantRole: (targetId: string, newRole: UserRole) => void;
   onPinParticipant: (targetId: string | null) => void;
   onApplyNetworkPreset: (targetId: string, preset: 'mild' | 'moderate' | 'severe' | 'off') => void;
+  onRemoteMicControl?: (targetId: string, muted: boolean) => void;
+  onNotify?: (message: string) => void;
   onToggleObserverMode: () => void;
   onOpenDirectorConsole: () => void;
   onMinimizeToChat: () => void;
@@ -72,8 +78,9 @@ const VideoElement: React.FC<{
   stream: MediaStream;
   muted: boolean;
   mirror: boolean;
+  volume?: number;
   lagProfile?: 'off' | 'mild' | 'moderate' | 'severe' | 'custom';
-}> = React.memo(({ stream, muted, mirror, lagProfile = 'off' }) => {
+}> = React.memo(({ stream, muted, mirror, volume = 1, lagProfile = 'off' }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isFrozen, setIsFrozen] = useState(false);
   const trackSignature = stream
@@ -84,21 +91,30 @@ const VideoElement: React.FC<{
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
-    // Ensure iOS Safari plays inline without fullscreen hijacking
     el.setAttribute('playsinline', 'true');
     el.setAttribute('webkit-playsinline', 'true');
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    el.srcObject = stream;
+    if (!muted) {
+      el.volume = Math.max(0, Math.min(1, volume));
     }
     const tryPlay = () => {
       el.play().catch(() => {});
     };
     tryPlay();
     el.addEventListener('loadedmetadata', tryPlay);
+    el.addEventListener('canplay', tryPlay);
     return () => {
       el.removeEventListener('loadedmetadata', tryPlay);
+      el.removeEventListener('canplay', tryPlay);
     };
-  }, [stream, trackSignature]);
+  }, [stream, trackSignature, muted]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el && !muted) {
+      el.volume = Math.max(0, Math.min(1, volume));
+    }
+  }, [volume, muted]);
 
   // Calibrated visual freeze / audio chop simulation when Director enables lag on this person
   useEffect(() => {
@@ -171,6 +187,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   roomName,
   roomCode,
   inviteLink,
+  serverUrl = '',
   participants,
   currentUser,
   localStream,
@@ -191,6 +208,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   onChangeParticipantRole,
   onPinParticipant,
   onApplyNetworkPreset,
+  onRemoteMicControl,
+  onNotify,
   onToggleObserverMode,
   onOpenDirectorConsole,
   onMinimizeToChat,
@@ -202,6 +221,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showParticipantsDrawer, setShowParticipantsDrawer] = useState(false);
   const [showStatsPill, setShowStatsPill] = useState(false);
+  const [participantVolumes, setParticipantVolumes] = useState<Record<string, number>>({});
 
   // Full-call recording state (Video+Audio or Audio-only)
   const [isCallRecording, setIsCallRecording] = useState(false);
@@ -209,7 +229,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [recordingQuality, setRecordingQuality] = useState<VideoQualityPreset>('720p');
   const [showRecordMenu, setShowRecordMenu] = useState(false);
   const [savedRecordings, setSavedRecordings] = useState<
-    { id: string; label: string; url: string; filename: string }[]
+    { id: string; label: string; url: string; filename: string; savedLocalPath?: string }[]
   >([]);
 
   // Director-only per-person isolated (ISO) video+audio recording
@@ -222,13 +242,74 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const effectivePinnedId = globalPinnedId || localPinnedId;
   const onCameraParticipants = participants.filter((p) => !p.isObserver);
 
-  const triggerDownload = (url: string, filename: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  const saveAndDownloadBlob = async (blob: Blob, filename: string, label: string) => {
+    const electronAPI = (window as any).electronAPI;
+
+    // 1. Windows Electron Desktop App: write directly to Downloads\SceneCall
+    if (electronAPI?.saveRecording) {
+      try {
+        const ab = await blob.arrayBuffer();
+        const res = await electronAPI.saveRecording(filename, ab);
+        if (res?.ok) {
+          setSavedRecordings((prev) => [
+            { id: `rec-${Date.now()}`, label: `Saved: ${label}`, url: '', filename: res.filename, savedLocalPath: res.path },
+            ...prev.slice(0, 4)
+          ]);
+          onNotify?.(`Saved to Downloads\\SceneCall\\${res.filename}`);
+          return;
+        }
+      } catch (err) {
+        console.warn('Electron saveRecording failed, falling back:', err);
+      }
+    }
+
+    // 2. Upload to server so Android WebView / iOS Safari get a real HTTPS attachment download URL
+    let downloadUrl = URL.createObjectURL(blob);
+    if (serverUrl) {
+      try {
+        const formData = new FormData();
+        formData.append('media', blob, filename);
+        const res = await fetch(`${serverUrl}/api/recordings/quick`, {
+          method: 'POST',
+          body: formData
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.downloadPath) {
+            downloadUrl = `${serverUrl}${data.downloadPath}`;
+          }
+        }
+      } catch (err) {
+        console.warn('Quick recording upload failed, using local blob URL:', err);
+      }
+    }
+
+    setSavedRecordings((prev) => [
+      { id: `rec-${Date.now()}`, label, url: downloadUrl, filename },
+      ...prev.slice(0, 4)
+    ]);
+
+    // 3. On mobile browsers/WebViews, try native Share sheet first if available, else open download URL
+    const isHttpsDownload = downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://');
+    if (isHttpsDownload) {
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      onNotify?.(`Recording ready: ${filename}`);
+    } else {
+      const a = document.createElement('a');
+      a.href = downloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      onNotify?.(`Downloaded: ${filename}`);
+    }
   };
 
   // Record full call: both Video + mixed Audio (or Audio-only)
@@ -236,25 +317,17 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     if (isCallRecording) {
       try {
         if (recordingMode === 'video-audio' && callVideoRecorderRef.current) {
-          const { url, filename } = await callVideoRecorderRef.current.stopRecording();
+          const { blob, filename } = await callVideoRecorderRef.current.stopRecording();
           callVideoRecorderRef.current = null;
           callAudioRecorderRef.current?.cleanup();
           callAudioRecorderRef.current = null;
-          setSavedRecordings((prev) => [
-            { id: `rec-${Date.now()}`, label: `Video+Audio (${recordingQuality})`, url, filename },
-            ...prev.slice(0, 4)
-          ]);
-          triggerDownload(url, filename);
+          await saveAndDownloadBlob(blob, filename, `Video+Audio (${recordingQuality})`);
         } else if (callAudioRecorderRef.current) {
-          const { url } = await callAudioRecorderRef.current.stopRecording();
+          const { blob } = await callAudioRecorderRef.current.stopRecording();
           const filename = `scenecall-audio-${Date.now()}.webm`;
           callAudioRecorderRef.current.cleanup();
           callAudioRecorderRef.current = null;
-          setSavedRecordings((prev) => [
-            { id: `rec-${Date.now()}`, label: 'Multi-Track Audio', url, filename },
-            ...prev.slice(0, 4)
-          ]);
-          triggerDownload(url, filename);
+          await saveAndDownloadBlob(blob, filename, 'Multi-Track Audio');
         }
       } catch (err) {
         console.error('Stop recording failed:', err);
@@ -316,14 +389,10 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     const existing = isoRecordersRef.current.get(participant.id);
     if (existing) {
       try {
-        const { url, filename } = await existing.stopRecording();
+        const { blob, filename } = await existing.stopRecording();
         const safeName = participant.name.replace(/[^a-z0-9_-]/gi, '_');
         const isoFilename = `ISO-${safeName}-${filename}`;
-        setSavedRecordings((prev) => [
-          { id: `iso-${Date.now()}`, label: `ISO: ${participant.name}`, url, filename: isoFilename },
-          ...prev.slice(0, 4)
-        ]);
-        triggerDownload(url, isoFilename);
+        await saveAndDownloadBlob(blob, isoFilename, `ISO: ${participant.name}`);
       } catch (err) {
         console.error('Stop ISO recording failed:', err);
       } finally {
@@ -432,6 +501,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     const mutedVideo = isMe ? isVideoMuted : participant.isVideoMuted;
     const lagCfg = networkEffects[participant.id];
     const lagProfile = lagCfg?.enabled ? lagCfg.profileName : 'off';
+    const participantVol = participantVolumes[participant.id] ?? 1;
 
     return (
       <div
@@ -447,7 +517,13 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         }`}
       >
         {stream && hasVideoTrack && !mutedVideo ? (
-          <VideoElement stream={stream} muted={isMe} mirror={isMe} lagProfile={lagProfile} />
+          <VideoElement
+            stream={stream}
+            muted={isMe}
+            mirror={isMe}
+            volume={participantVol}
+            lagProfile={lagProfile}
+          />
         ) : (
           <div className="flex flex-col items-center justify-center space-y-2 p-3">
             <div
@@ -747,17 +823,32 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         {/* Saved Recordings Quick Download Strip */}
         {savedRecordings.length > 0 && (
           <div className="flex items-center gap-1.5 flex-wrap justify-center max-w-full px-2">
-            {savedRecordings.slice(0, 3).map((rec) => (
-              <a
-                key={rec.id}
-                href={rec.url}
-                download={rec.filename}
-                className="bg-[#202c33]/95 border border-[#00a884]/40 text-[#00a884] hover:bg-[#2a3942] text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1 shadow"
-              >
-                <Download className="w-3 h-3" />
-                <span>{rec.label}</span>
-              </a>
-            ))}
+            {savedRecordings.slice(0, 3).map((rec) =>
+              rec.savedLocalPath ? (
+                <button
+                  key={rec.id}
+                  type="button"
+                  onClick={() => (window as any).electronAPI?.openDownloadsFolder?.()}
+                  className="bg-[#202c33]/95 border border-[#00a884]/40 text-[#00a884] hover:bg-[#2a3942] text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1 shadow"
+                  title={rec.savedLocalPath}
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  <span>{rec.label}</span>
+                </button>
+              ) : (
+                <a
+                  key={rec.id}
+                  href={rec.url}
+                  download={rec.filename}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="bg-[#202c33]/95 border border-[#00a884]/40 text-[#00a884] hover:bg-[#2a3942] text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1 shadow"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{rec.label}</span>
+                </a>
+              )
+            )}
           </div>
         )}
 
@@ -1063,6 +1154,54 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  {/* Director Per-Person Mic & Volume Controls */}
+                  {!isMe && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#2a3942]/70">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] text-[#8696a0] flex items-center space-x-1">
+                          {(participantVolumes[p.id] ?? 1) === 0 ? (
+                            <VolumeX className="w-3 h-3 text-red-400" />
+                          ) : (
+                            <Volume2 className="w-3 h-3 text-[#00a884]" />
+                          )}
+                          <span>Volume ({Math.round((participantVolumes[p.id] ?? 1) * 100)}%)</span>
+                        </span>
+                        {onRemoteMicControl && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoteMicControl(p.id, !p.isAudioMuted)}
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold flex items-center space-x-1 transition-colors ${
+                              p.isAudioMuted
+                                ? 'bg-red-600 text-white'
+                                : 'bg-[#111b21] text-[#e9edef] border border-[#2a3942] hover:border-red-400'
+                            }`}
+                            title={p.isAudioMuted ? `Unmute ${p.name}'s mic` : `Mute ${p.name}'s mic`}
+                          >
+                            {p.isAudioMuted ? (
+                              <MicOff className="w-3 h-3" />
+                            ) : (
+                              <Mic className="w-3 h-3" />
+                            )}
+                            <span>{p.isAudioMuted ? 'Unmute Mic' : 'Mute Mic'}</span>
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={Math.round((participantVolumes[p.id] ?? 1) * 100)}
+                        onChange={(e) =>
+                          setParticipantVolumes((prev) => ({
+                            ...prev,
+                            [p.id]: Number(e.target.value) / 100
+                          }))
+                        }
+                        className="w-full accent-[#00a884] h-1.5 bg-[#111b21] rounded-lg cursor-pointer"
+                      />
+                    </div>
+                  )}
 
                   {/* Director Per-Person Network Lag Controls */}
                   {!p.isObserver && (

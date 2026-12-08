@@ -452,6 +452,19 @@ export class WebRTCManager {
         break;
       }
 
+      case 'remote-mic-control': {
+        const { targetParticipantId, muted } = msg.data || {};
+        if (targetParticipantId === this.currentParticipant.id) {
+          this.setAudioMuted(Boolean(muted));
+        }
+        if (targetParticipantId) {
+          this.events.onParticipantStateChanged?.(targetParticipantId, {
+            isAudioMuted: Boolean(muted)
+          });
+        }
+        break;
+      }
+
       case 'mute-state-changed': {
         if (msg.senderId && msg.data) {
           this.events.onParticipantStateChanged?.(msg.senderId, {
@@ -639,21 +652,27 @@ export class WebRTCManager {
       }
     }
 
-    // Handle remote media tracks (create a fresh MediaStream so React always re-renders)
+    // Handle remote media tracks (filter ended tracks + create a fresh MediaStream so React always re-renders)
     pc.ontrack = (event) => {
       const prevStream = this.remoteStreams.get(remoteUserId);
       const tracksMap = new Map<string, MediaStreamTrack>();
       if (prevStream) {
         for (const t of prevStream.getTracks()) {
-          tracksMap.set(t.id, t);
+          if (t.readyState !== 'ended') {
+            tracksMap.set(t.id, t);
+          }
         }
       }
       if (event.streams && event.streams[0]) {
         for (const t of event.streams[0].getTracks()) {
-          tracksMap.set(t.id, t);
+          if (t.readyState !== 'ended') {
+            tracksMap.set(t.id, t);
+          }
         }
       }
-      tracksMap.set(event.track.id, event.track);
+      if (event.track.readyState !== 'ended') {
+        tracksMap.set(event.track.id, event.track);
+      }
 
       const mergedStream = new MediaStream(Array.from(tracksMap.values()));
       this.remoteStreams.set(remoteUserId, mergedStream);
@@ -729,20 +748,28 @@ export class WebRTCManager {
   }
 
   // Media Controls
+  setAudioMuted(muted: boolean): boolean {
+    if (!this.localStream) return muted;
+    const audioTrack = this.localStream.getAudioTracks()[0];
+    if (audioTrack) {
+      audioTrack.enabled = !muted;
+    }
+    this.currentParticipant.isAudioMuted = muted;
+    this.sendSignaling({
+      type: 'mute-state-changed',
+      data: {
+        isAudioMuted: this.currentParticipant.isAudioMuted,
+        isVideoMuted: this.currentParticipant.isVideoMuted
+      }
+    });
+    return this.currentParticipant.isAudioMuted;
+  }
+
   toggleAudioMute(): boolean {
     if (!this.localStream) return false;
     const audioTrack = this.localStream.getAudioTracks()[0];
     if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled;
-      this.currentParticipant.isAudioMuted = !audioTrack.enabled;
-      this.sendSignaling({
-        type: 'mute-state-changed',
-        data: {
-          isAudioMuted: this.currentParticipant.isAudioMuted,
-          isVideoMuted: this.currentParticipant.isVideoMuted
-        }
-      });
-      return this.currentParticipant.isAudioMuted;
+      return this.setAudioMuted(audioTrack.enabled);
     }
     return false;
   }
@@ -951,6 +978,13 @@ export class WebRTCManager {
     this.sendSignaling({
       type: 'visibility-changed',
       data: { isObserver }
+    });
+  }
+
+  setRemoteParticipantMicMuted(targetParticipantId: string, muted: boolean) {
+    this.sendSignaling({
+      type: 'remote-mic-control',
+      data: { targetParticipantId, muted }
     });
   }
 

@@ -444,6 +444,12 @@ export const App: React.FC = () => {
     if (!activeConversationId) return;
     setIsCallMinimized(false);
     setActiveCallType(isGroup ? 'group' : 'one-to-one');
+    // If local camera tracks ended while out of call, re-acquire cleanly
+    const hasLiveVideo =
+      localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live');
+    if (!hasLiveVideo && webrtcManagerRef.current) {
+      handleEnableCameraAndMic().catch(() => {});
+    }
   };
 
   const handleEndCall = () => {
@@ -526,6 +532,10 @@ export const App: React.FC = () => {
       prev.map((p) => (p.id === currentUser.id ? { ...p, isObserver: updated } : p))
     );
     webrtcManagerRef.current?.setObserverVisibility(updated);
+  };
+
+  const handleRemoteMicControl = (targetId: string, muted: boolean) => {
+    webrtcManagerRef.current?.setRemoteParticipantMicMuted(targetId, muted);
   };
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
@@ -643,6 +653,7 @@ export const App: React.FC = () => {
           roomName={activeConversation.name}
           roomCode={activeConversation.id}
           inviteLink={inviteLink}
+          serverUrl={serverUrl}
           participants={participants}
           currentUser={currentUser}
           localStream={localStream}
@@ -663,6 +674,8 @@ export const App: React.FC = () => {
           onChangeParticipantRole={handleChangeParticipantRole}
           onPinParticipant={handlePinParticipant}
           onApplyNetworkPreset={handleApplyNetworkPreset}
+          onRemoteMicControl={handleRemoteMicControl}
+          onNotify={(msg) => pushToast(msg, 'info')}
           onToggleObserverMode={handleToggleObserverMode}
           onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}
           onMinimizeToChat={() => setIsCallMinimized(true)}

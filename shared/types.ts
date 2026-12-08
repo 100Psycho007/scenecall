@@ -109,6 +109,7 @@ export interface SignalingMessage {
     | 'role-changed'
     | 'pin-participant'
     | 'visibility-changed'
+    | 'remote-mic-control'
     | 'ping'
     | 'pong'
     | 'error';
