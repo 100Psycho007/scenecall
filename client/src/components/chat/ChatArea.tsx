@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   Video,
   Phone,
+  PhoneOff,
   Send,
   Check,
   CheckCheck,
@@ -9,10 +10,12 @@ import {
   ArrowLeft,
   Share2,
   Copy,
-  Clapperboard
+  Clapperboard,
+  UserPlus
 } from 'lucide-react';
 import { Conversation, ChatMessage, Participant } from '../../../shared/types.js';
 import { ConnectionState } from '../../webrtc/WebRTCManager.js';
+import { CallToast } from '../call/GroupCallModal.js';
 
 interface ChatAreaProps {
   conversation: Conversation;
@@ -21,8 +24,13 @@ interface ChatAreaProps {
   participants: Participant[];
   connectionState: ConnectionState;
   inviteLink: string;
+  isCallActive: boolean;
+  callDuration: number;
+  toasts: CallToast[];
   onSendMessage: (text: string) => void;
   onStartCall: (isGroup: boolean) => void;
+  onReturnToCall: () => void;
+  onEndCall: () => void;
   onOpenDirectorConsole?: () => void;
   onBack?: () => void;
   className?: string;
@@ -35,8 +43,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   participants,
   connectionState,
   inviteLink,
+  isCallActive,
+  callDuration,
+  toasts,
   onSendMessage,
   onStartCall,
+  onReturnToCall,
+  onEndCall,
   onOpenDirectorConsole,
   onBack,
   className = ''
@@ -81,6 +94,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const formatMessageTime = (timestamp: number) => {
     return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const formatCallDuration = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
   const getInitials = (name: string) => {
@@ -145,23 +164,48 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onStartCall(true)}
-            className="p-2 hover:bg-wa-surface-dark-active text-[#00a884] rounded-full transition-colors"
-            title="Start Video Call"
-          >
-            <Video className="w-5 h-5" />
-          </button>
+          {isCallActive ? (
+            <>
+              <button
+                type="button"
+                onClick={onReturnToCall}
+                className="px-2.5 py-1.5 rounded-full bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 text-xs font-semibold flex items-center space-x-1 transition-colors"
+                title="Return to Active Call"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Return</span>
+              </button>
+              <button
+                type="button"
+                onClick={onEndCall}
+                className="px-2.5 py-1.5 rounded-full bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center space-x-1 transition-colors shadow"
+                title="End Call"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>End Call</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartCall(true)}
+                className="p-2 hover:bg-wa-surface-dark-active text-[#00a884] rounded-full transition-colors"
+                title="Start Video Call"
+              >
+                <Video className="w-5 h-5" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onStartCall(false)}
-            className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-teal-dark rounded-full transition-colors"
-            title="Start 1-to-1 Call"
-          >
-            <Phone className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                onClick={() => onStartCall(false)}
+                className="p-2 hover:bg-wa-surface-dark-active hover:text-wa-teal-dark rounded-full transition-colors"
+                title="Start 1-to-1 Call"
+              >
+                <Phone className="w-4 h-4" />
+              </button>
+            </>
+          )}
 
           {currentUser.role === 'director' && onOpenDirectorConsole && (
             <button
@@ -175,6 +219,49 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
         </div>
       </div>
+
+      {/* Active Call Banner in Chat with End Call button */}
+      {isCallActive && (
+        <div className="bg-[#00a884]/15 border-b border-[#00a884]/30 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs z-10">
+          <button
+            type="button"
+            onClick={onReturnToCall}
+            className="flex items-center space-x-2 text-emerald-300 hover:text-emerald-200 font-medium truncate"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
+            <span className="truncate">
+              Call in progress ({formatCallDuration(callDuration)}) • Tap to return
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onEndCall}
+            className="px-2.5 py-1 rounded-full bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold flex items-center space-x-1 flex-shrink-0 transition-colors"
+          >
+            <PhoneOff className="w-3 h-3" />
+            <span>End Call</span>
+          </button>
+        </div>
+      )}
+
+      {/* Live Join / Leave Toast Popups in Chat */}
+      {toasts.length > 0 && (
+        <div className="pointer-events-none absolute top-20 inset-x-0 z-30 flex flex-col items-center space-y-1.5 px-4">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="bg-[#202c33]/95 backdrop-blur-md border border-white/10 text-[#e9edef] text-xs font-medium px-3.5 py-1.5 rounded-full shadow-xl flex items-center space-x-2"
+            >
+              <UserPlus
+                className={`w-3.5 h-3.5 flex-shrink-0 ${
+                  t.type === 'join' ? 'text-[#00a884]' : 'text-amber-400'
+                }`}
+              />
+              <span>{t.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Invite Banner (Director Only) */}
       {isDirector && participants.length <= 1 && (

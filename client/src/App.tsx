@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar } from './components/messenger/Sidebar.js';
 import { ChatArea } from './components/chat/ChatArea.js';
 import { OneToOneCallModal } from './components/call/OneToOneCallModal.js';
-import { GroupCallModal } from './components/call/GroupCallModal.js';
+import { GroupCallModal, CallToast } from './components/call/GroupCallModal.js';
 import { IncomingCallModal } from './components/call/IncomingCallModal.js';
 import { DirectorConsole } from './components/director/DirectorConsole.js';
 import { JoinLobby } from './components/lobby/JoinLobby.js';
@@ -105,11 +105,41 @@ export const App: React.FC = () => {
 
   // Calling states
   const [activeCallType, setActiveCallType] = useState<'none' | 'one-to-one' | 'group'>('none');
+  const [isCallMinimized, setIsCallMinimized] = useState(false);
+  const [callDuration, setCallDuration] = useState(0);
+  const [toasts, setToasts] = useState<CallToast[]>([]);
   const [incomingCaller, setIncomingCaller] = useState<Participant | null>(null);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
   const [globalPinnedId, setGlobalPinnedId] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
+
+  const participantsRef = useRef<Participant[]>([]);
+  const currentUserRef = useRef<Participant>(currentUser);
+  useEffect(() => {
+    participantsRef.current = participants;
+  }, [participants]);
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
+  const pushToast = (text: string, type: 'join' | 'leave' | 'info' = 'info') => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, text, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  };
+
+  // Continuous call timer (persists even when minimized to chat)
+  useEffect(() => {
+    if (activeCallType === 'none') {
+      setCallDuration(0);
+      return;
+    }
+    const timer = setInterval(() => setCallDuration((d) => d + 1), 1000);
+    return () => clearInterval(timer);
+  }, [activeCallType]);
 
   // Director & Recording states
   const [isDirectorConsoleOpen, setIsDirectorConsoleOpen] = useState(false);
@@ -184,10 +214,23 @@ export const App: React.FC = () => {
             }
             return [...prev, newParticipant];
           });
+          // Show join popup (respect invisible Director/Observer privacy for actors)
+          const viewerIsDirector = currentUserRef.current.role === 'director';
+          if (!newParticipant.isObserver || viewerIsDirector) {
+            const suffix = newParticipant.isObserver ? ` (${newParticipant.role})` : '';
+            pushToast(`${newParticipant.name}${suffix} joined the call`, 'join');
+          }
         },
         onParticipantLeft: (participantId) => {
           if (cancelled) return;
+          const leaving = participantsRef.current.find((p) => p.id === participantId);
           setParticipants((prev) => prev.filter((p) => p.id !== participantId));
+          if (leaving) {
+            const viewerIsDirector = currentUserRef.current.role === 'director';
+            if (!leaving.isObserver || viewerIsDirector) {
+              pushToast(`${leaving.name} left the call`, 'leave');
+            }
+          }
         },
         onParticipantStateChanged: (participantId, updates) => {
           if (cancelled) return;
@@ -390,11 +433,13 @@ export const App: React.FC = () => {
 
   const handleStartCall = (isGroup: boolean) => {
     if (!activeConversationId) return;
+    setIsCallMinimized(false);
     setActiveCallType(isGroup ? 'group' : 'one-to-one');
   };
 
   const handleEndCall = () => {
     setActiveCallType('none');
+    setIsCallMinimized(false);
   };
 
   const handleToggleAudio = () => {
@@ -486,8 +531,13 @@ export const App: React.FC = () => {
           participants={participants}
           connectionState={connectionState}
           inviteLink={inviteLink}
+          isCallActive={activeCallType !== 'none'}
+          callDuration={callDuration}
+          toasts={toasts}
           onSendMessage={handleSendMessage}
           onStartCall={handleStartCall}
+          onReturnToCall={() => setIsCallMinimized(false)}
+          onEndCall={handleEndCall}
           onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}
           onBack={() => setMobileView('list')}
           className={mobileView === 'list' ? 'hidden md:flex' : 'flex'}
@@ -557,7 +607,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Group Video Call */}
-      {activeCallType === 'group' && activeConversation && (
+      {activeCallType === 'group' && !isCallMinimized && activeConversation && (
         <GroupCallModal
           roomName={activeConversation.name}
           roomCode={activeConversation.id}
@@ -570,6 +620,8 @@ export const App: React.FC = () => {
           globalPinnedId={globalPinnedId}
           activeTakeSlate={activeTakeSlate}
           isRecordingActive={isRecordingActive}
+          callDuration={callDuration}
+          toasts={toasts}
           onToggleAudio={handleToggleAudio}
           onToggleVideo={handleToggleVideo}
           onSwitchCamera={handleSwitchCamera}
@@ -577,6 +629,7 @@ export const App: React.FC = () => {
           onPinParticipant={handlePinParticipant}
           onToggleObserverMode={handleToggleObserverMode}
           onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}
+          onMinimizeToChat={() => setIsCallMinimized(true)}
           onEndCall={handleEndCall}
         />
       )}

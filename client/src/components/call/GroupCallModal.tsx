@@ -16,9 +16,17 @@ import {
   Clapperboard,
   Eye,
   EyeOff,
-  X
+  X,
+  MessageSquare,
+  UserPlus
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole } from '../../../shared/types.js';
+
+export interface CallToast {
+  id: string;
+  text: string;
+  type: 'join' | 'leave' | 'info';
+}
 
 interface GroupCallModalProps {
   roomName: string;
@@ -32,6 +40,8 @@ interface GroupCallModalProps {
   globalPinnedId: string | null;
   activeTakeSlate: SlateMetadata | null;
   isRecordingActive: boolean;
+  callDuration: number;
+  toasts: CallToast[];
   onToggleAudio: () => boolean;
   onToggleVideo: () => boolean;
   onSwitchCamera: () => Promise<boolean>;
@@ -39,6 +49,7 @@ interface GroupCallModalProps {
   onPinParticipant: (targetId: string | null) => void;
   onToggleObserverMode: () => void;
   onOpenDirectorConsole: () => void;
+  onMinimizeToChat: () => void;
   onEndCall: () => void;
 }
 
@@ -60,9 +71,7 @@ const VideoElement: React.FC<{
       el.srcObject = stream;
     }
     const tryPlay = () => {
-      el.play().catch(() => {
-        // Autoplay may wait for gesture; muted/playsInline usually succeeds
-      });
+      el.play().catch(() => {});
     };
     tryPlay();
     el.addEventListener('loadedmetadata', tryPlay);
@@ -94,6 +103,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   globalPinnedId,
   activeTakeSlate,
   isRecordingActive,
+  callDuration,
+  toasts,
   onToggleAudio,
   onToggleVideo,
   onSwitchCamera,
@@ -101,9 +112,9 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   onPinParticipant,
   onToggleObserverMode,
   onOpenDirectorConsole,
+  onMinimizeToChat,
   onEndCall
 }) => {
-  const [duration, setDuration] = useState(0);
   const [localPinnedId, setLocalPinnedId] = useState<string | null>(null);
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
@@ -112,14 +123,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
 
   const isDirector = currentUser.role === 'director';
   const effectivePinnedId = globalPinnedId || localPinnedId;
-
-  // On-camera participants shown in the video grid (invisible directors/observers stay off-camera)
   const onCameraParticipants = participants.filter((p) => !p.isObserver);
-
-  useEffect(() => {
-    const timer = setInterval(() => setDuration((d) => d + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -178,7 +182,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
 
   const getGridClass = (count: number) => {
     if (count <= 1) return 'grid-cols-1';
-    if (count === 2) return 'grid-cols-1 md:grid-cols-2';
+    if (count === 2) return 'grid-cols-1 sm:grid-cols-2';
     if (count <= 4) return 'grid-cols-2';
     return 'grid-cols-2 md:grid-cols-3';
   };
@@ -203,30 +207,32 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     return (
       <div
         key={participant.id}
-        className={`relative rounded-2xl overflow-hidden bg-[#182229] border border-white/10 shadow-lg flex items-center justify-center transition-all duration-200 ${
+        className={`relative rounded-2xl overflow-hidden bg-[#152028] ring-1 ring-white/10 shadow-xl flex items-center justify-center transition-all duration-200 ${
           isSpeaking ? 'speaker-active-glow' : ''
-        } ${isPinned ? 'ring-2 ring-amber-400' : ''} ${
-          isCompact ? 'h-full aspect-video flex-shrink-0 min-w-[130px] sm:min-w-[170px]' : 'w-full h-full'
+        } ${isPinned ? 'ring-2 ring-amber-400/90' : ''} ${
+          isCompact
+            ? 'h-full aspect-video flex-shrink-0 min-w-[128px] sm:min-w-[168px]'
+            : 'w-full h-full'
         }`}
       >
         {stream && hasVideoTrack && !mutedVideo ? (
           <VideoElement stream={stream} muted={isMe} mirror={isMe} />
         ) : (
-          <div className="flex flex-col items-center justify-center space-y-2 p-2">
+          <div className="flex flex-col items-center justify-center space-y-2 p-3">
             <div
               className={`${
                 isCompact ? 'w-11 h-11 text-sm' : 'w-20 h-20 text-2xl'
-              } rounded-full bg-[#00a884]/20 border border-[#00a884]/50 flex items-center justify-center font-bold text-[#00a884]`}
+              } rounded-full bg-[#00a884]/15 ring-1 ring-[#00a884]/40 flex items-center justify-center font-bold text-[#00a884]`}
             >
               {getInitials(participant.name)}
             </div>
-            <span className="text-xs sm:text-sm font-medium text-wa-text-primary-dark truncate max-w-[120px]">
+            <span className="text-xs sm:text-sm font-medium text-[#e9edef] truncate max-w-[130px]">
               {participant.name}
             </span>
           </div>
         )}
 
-        {/* Hidden audio playback if remote user has audio-only or camera muted */}
+        {/* Hidden audio playback when remote camera is off */}
         {!isMe && stream && (!hasVideoTrack || mutedVideo) && (
           <audio
             ref={(el) => {
@@ -239,28 +245,32 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           />
         )}
 
+        {/* Subtle bottom scrim for legibility */}
+        <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-none" />
+
         {/* Pin Button */}
         <button
           type="button"
           onClick={() => handlePinClick(participant.id)}
-          className={`absolute top-2 right-2 p-1.5 rounded-full backdrop-blur-md transition-colors ${
+          className={`absolute top-2.5 right-2.5 p-1.5 rounded-full backdrop-blur-md transition-all ${
             isPinned
-              ? 'bg-amber-400 text-black'
-              : 'bg-black/50 text-white/80 hover:bg-black/75 hover:text-white'
+              ? 'bg-amber-400 text-[#111b21] shadow'
+              : 'bg-black/45 text-white/85 hover:bg-black/70 hover:text-white'
           }`}
           title={isPinned ? 'Unpin' : isDirector ? 'Pin for Everyone' : 'Pin on My Screen'}
         >
           {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
         </button>
 
-        {/* Name & Status Pill */}
-        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none">
-          <div className="bg-black/60 backdrop-blur-md px-2.5 py-1 rounded-full flex items-center space-x-1.5 max-w-full">
+        {/* Name & Mute Pill */}
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
+          <div className="bg-black/55 backdrop-blur-md border border-white/10 px-2.5 py-1 rounded-full flex items-center space-x-1.5 max-w-full">
             <span className="text-xs font-medium text-white truncate">
-              {participant.name} {isMe ? '(You)' : ''}
+              {participant.name}
+              {isMe ? ' (You)' : ''}
             </span>
             {participant.role === 'director' && (
-              <span className="text-[10px] bg-amber-500/30 text-amber-300 px-1.5 rounded font-semibold uppercase">
+              <span className="text-[10px] bg-amber-500/25 text-amber-300 px-1.5 rounded font-semibold uppercase">
                 Dir
               </span>
             )}
@@ -274,90 +284,122 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0b141a] flex flex-col justify-between overflow-hidden select-none safe-area-shell">
-      {/* Top Header */}
-      <div className="relative z-20 px-4 sm:px-6 pt-3 pb-2 flex justify-between items-center bg-gradient-to-b from-black/80 to-transparent flex-shrink-0">
-        <div className="min-w-0">
-          <div className="flex items-center space-x-2">
-            <h2 className="text-white font-medium text-sm sm:text-base leading-tight truncate">
-              {roomName}
-            </h2>
-            {currentUser.isObserver && (
-              <span className="text-[10px] bg-purple-600/80 text-white px-2 py-0.5 rounded-full font-semibold uppercase tracking-wide flex items-center space-x-1 flex-shrink-0">
-                <EyeOff className="w-3 h-3" />
-                <span>{isDirector ? 'Invisible Director' : 'Invisible Observer'}</span>
+    <div className="fixed inset-0 z-50 bg-[#091016] flex flex-col overflow-hidden select-none safe-area-shell">
+      {/* Top Bar */}
+      <div className="px-3 sm:px-5 py-2.5 bg-[#111b21]/90 backdrop-blur-md border-b border-white/5 flex items-center justify-between gap-2 flex-shrink-0 z-20">
+        <div className="flex items-center space-x-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onMinimizeToChat}
+            className="p-2 rounded-full bg-white/5 hover:bg-white/15 text-[#e9edef] transition-colors flex-shrink-0"
+            title="Open Chat (Stay in Call)"
+          >
+            <MessageSquare className="w-4 h-4" />
+          </button>
+
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2">
+              <h2 className="text-[#e9edef] font-semibold text-sm sm:text-base leading-tight truncate">
+                {roomName}
+              </h2>
+              {currentUser.isObserver && (
+                <span className="text-[10px] bg-purple-500/25 border border-purple-400/30 text-purple-200 px-2 py-0.5 rounded-full font-medium flex items-center space-x-1 flex-shrink-0">
+                  <EyeOff className="w-3 h-3" />
+                  <span className="hidden xs:inline">{isDirector ? 'Invisible' : 'Observer'}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center space-x-1.5 text-[11px] text-[#8696a0]">
+              <span className="font-mono text-[#00a884]">{formatDuration(callDuration)}</span>
+              <span>•</span>
+              <span>{onCameraParticipants.length} on screen</span>
+              <span className="hidden sm:inline">•</span>
+              <span className="hidden sm:inline-flex items-center text-emerald-400/90">
+                <Lock className="w-3 h-3 mr-0.5" /> Encrypted
               </span>
-            )}
-          </div>
-          <div className="flex items-center space-x-2 text-xs text-white/80">
-            <span className="font-mono">{formatDuration(duration)}</span>
-            <span>•</span>
-            <span>{onCameraParticipants.length} on-camera</span>
-            <span className="hidden sm:inline">•</span>
-            <span className="hidden sm:flex items-center text-emerald-400">
-              <Lock className="w-3 h-3 mr-0.5 inline" /> Encrypted
-            </span>
+            </div>
           </div>
         </div>
 
         <div className="flex items-center space-x-2 flex-shrink-0">
-          {/* Invite button ONLY visible to Director */}
+          {/* Director-only Invite Button */}
           {isDirector && inviteLink && (
             <button
               type="button"
               onClick={handleShareInvite}
-              className="bg-[#00a884] hover:bg-[#06cf9c] text-[#111b21] px-3 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-semibold shadow-lg transition-colors"
+              className="bg-[#00a884] hover:bg-[#06cf9c] text-[#111b21] px-3 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-semibold shadow transition-colors"
               title="Share Invite Link (Director Only)"
             >
               {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-              <span>{copiedInvite ? 'Copied!' : roomCode ? `Invite • ${roomCode}` : 'Invite'}</span>
+              <span>{copiedInvite ? 'Copied!' : roomCode ? roomCode : 'Invite'}</span>
             </button>
           )}
 
-          {/* Take Recording Indicator */}
+          {/* Recording Badge */}
           {isRecordingActive && activeTakeSlate && (
-            <div className="bg-red-600/90 text-white px-3 py-1.5 rounded-lg flex items-center space-x-1.5 shadow-lg animate-pulse border border-red-400/50">
-              <Radio className="w-3.5 h-3.5 text-white" />
-              <div className="text-xs font-bold tracking-wider uppercase font-mono">
-                REC • {activeTakeSlate.scene} T{activeTakeSlate.take}
-              </div>
+            <div className="bg-red-600/90 text-white px-2.5 py-1 rounded-full flex items-center space-x-1.5 shadow animate-pulse">
+              <Radio className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-bold font-mono uppercase">
+                REC T{activeTakeSlate.take}
+              </span>
             </div>
           )}
         </div>
       </div>
 
-      {/* Main Video Area — keeps EVERYONE on screen even when someone is pinned */}
-      <div className="flex-1 p-2 sm:p-4 flex flex-col gap-2 sm:gap-3 overflow-hidden min-h-0">
+      {/* Live Join / Leave Toast Popups */}
+      {toasts.length > 0 && (
+        <div className="pointer-events-none fixed top-16 inset-x-0 z-40 flex flex-col items-center space-y-1.5 px-4">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="bg-[#202c33]/95 backdrop-blur-md border border-white/10 text-[#e9edef] text-xs font-medium px-3.5 py-2 rounded-full shadow-xl flex items-center space-x-2"
+            >
+              <UserPlus
+                className={`w-3.5 h-3.5 flex-shrink-0 ${
+                  t.type === 'join'
+                    ? 'text-[#00a884]'
+                    : t.type === 'leave'
+                    ? 'text-amber-400'
+                    : 'text-sky-400'
+                }`}
+              />
+              <span>{t.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Main Video Stage */}
+      <div className="flex-1 p-2.5 sm:p-4 flex flex-col gap-2.5 overflow-hidden min-h-0">
         {onCameraParticipants.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 space-y-3">
-            <div className="w-16 h-16 rounded-full bg-purple-900/40 border border-purple-500/40 flex items-center justify-center text-purple-300">
+            <div className="w-16 h-16 rounded-full bg-purple-500/15 border border-purple-400/30 flex items-center justify-center text-purple-300">
               <EyeOff className="w-7 h-7" />
             </div>
-            <div className="text-white font-medium text-base">
-              Waiting for on-camera participants to join...
+            <div className="text-[#e9edef] font-medium text-base">
+              Waiting for participants to join...
             </div>
-            <p className="text-xs text-white/60 max-w-sm">
+            <p className="text-xs text-[#8696a0] max-w-sm">
               {isDirector
-                ? 'You are monitoring invisibly. Share the Invite code above so actors can join, or step on-camera from the Roles panel.'
-                : 'You are observing invisibly. On-camera participants will appear here automatically.'}
+                ? 'You are monitoring invisibly. Share the room code above so people can join, or step on-camera from the Roles menu.'
+                : 'On-camera participants will appear here as soon as they join.'}
             </p>
           </div>
         ) : pinnedParticipant ? (
           <>
-            {/* Pinned Spotlight */}
             <div className="flex-1 min-h-0 w-full max-w-6xl mx-auto">
               {renderTile(pinnedParticipant, false)}
             </div>
-            {/* All Other On-Camera Participants Strip */}
             {otherParticipants.length > 0 && (
-              <div className="h-28 sm:h-36 flex items-center gap-2 sm:gap-3 overflow-x-auto pb-1 px-1 justify-start sm:justify-center flex-shrink-0">
+              <div className="h-24 sm:h-32 flex items-center gap-2 overflow-x-auto pb-0.5 px-1 justify-start sm:justify-center flex-shrink-0">
                 {otherParticipants.map((p) => renderTile(p, true))}
               </div>
             )}
           </>
         ) : (
           <div
-            className={`w-full h-full max-w-6xl mx-auto grid gap-2 sm:gap-3 ${getGridClass(
+            className={`w-full h-full max-w-6xl mx-auto grid gap-2.5 ${getGridClass(
               onCameraParticipants.length
             )}`}
           >
@@ -366,9 +408,9 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         )}
       </div>
 
-      {/* Bottom Floating Control Pill */}
-      <div className="relative z-20 px-4 pb-4 pt-2 flex items-center justify-center flex-shrink-0">
-        <div className="wa-call-pill rounded-full px-4 py-2.5 flex items-center space-x-2.5 sm:space-x-3 shadow-2xl">
+      {/* Bottom Floating Control Bar */}
+      <div className="px-3 pb-4 pt-2 flex items-center justify-center flex-shrink-0 z-20">
+        <div className="wa-call-pill rounded-full px-3 sm:px-4 py-2 flex items-center space-x-2 sm:space-x-2.5 shadow-2xl">
           {!currentUser.isObserver && (
             <>
               <button
@@ -408,7 +450,15 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             </>
           )}
 
-          {/* Director Live Controls: Roles & Pinning Drawer + Director Console */}
+          <button
+            type="button"
+            onClick={onMinimizeToChat}
+            className="p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+            title="Open Chat (Keep Call Running)"
+          >
+            <MessageSquare className="w-5 h-5" />
+          </button>
+
           {isDirector && (
             <>
               <button
@@ -419,10 +469,10 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                     ? 'bg-[#00a884] text-[#111b21]'
                     : 'bg-white/10 text-white hover:bg-white/20'
                 }`}
-                title="Manage Participants, Roles & Pinning"
+                title="Manage Roles & Pinning"
               >
                 <Users className="w-5 h-5" />
-                <span className="absolute -top-1 -right-1 bg-[#00a884] text-[#111b21] text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
+                <span className="absolute -top-0.5 -right-0.5 bg-[#00a884] text-[#111b21] text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
                   {participants.length}
                 </span>
               </button>
@@ -431,7 +481,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                 type="button"
                 onClick={onOpenDirectorConsole}
                 className="p-3 rounded-full bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 transition-colors"
-                title="Director Production Console (Takes & Network FX)"
+                title="Director Production Console"
               >
                 <Clapperboard className="w-5 h-5" />
               </button>
@@ -442,7 +492,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             type="button"
             onClick={onEndCall}
             className="p-3 px-5 rounded-full bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg"
-            title="Leave Call"
+            title="End Call"
           >
             <PhoneOff className="w-5 h-5" />
           </button>
@@ -470,7 +520,6 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             </button>
           </div>
 
-          {/* Director Visibility Toggle */}
           <div className="p-3 border-b border-[#2a3942] bg-[#182229] flex items-center justify-between">
             <div className="flex items-center space-x-2">
               {currentUser.isObserver ? (
@@ -498,7 +547,6 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             </button>
           </div>
 
-          {/* Participant List with Live Role Selector & Pin */}
           <div className="flex-1 overflow-y-auto p-3 space-y-2">
             {participants.map((p) => {
               const isMe = p.id === currentUser.id;
@@ -536,7 +584,6 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                     )}
                   </div>
 
-                  {/* Live Role Switcher */}
                   <div className="flex items-center justify-between pt-1 border-t border-[#2a3942]/70">
                     <span className="text-[11px] text-[#8696a0]">Role</span>
                     <div className="flex items-center space-x-1">
