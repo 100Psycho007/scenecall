@@ -50,10 +50,11 @@ export const DirectorConsole: React.FC<DirectorConsoleProps> = ({
   isObserver,
   onClose
 }) => {
-  const [scene, setScene] = useState('Scene 4');
+  const currentDirector = participants.find(p => p.id === currentUserId);
+  const [scene, setScene] = useState('Scene 1');
   const [takeNumber, setTakeNumber] = useState(1);
-  const [directorName, setDirectorName] = useState('Director Nolan');
-  const [productionName, setProductionName] = useState('Short Film 2026');
+  const [directorName, setDirectorName] = useState(currentDirector?.name || 'Director');
+  const [productionName, setProductionName] = useState('SceneCall Production');
   const [selectedActorForEffect, setSelectedActorForEffect] = useState(
     participants.find(p => p.role === 'actor')?.id || ''
   );

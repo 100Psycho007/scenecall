@@ -638,7 +638,9 @@ export const App: React.FC = () => {
       {isDirectorConsoleOpen && (
         <DirectorConsole
           participants={participants}
-          isObserverMode={currentUser.isObserver}
+          currentUserId={currentUser.id}
+          isDirector={currentUser.role === 'director'}
+          isObserver={currentUser.isObserver}
           isRecordingActive={isRecordingActive}
           activeTakeSlate={activeTakeSlate}
           recordingSessions={recordingSessions}

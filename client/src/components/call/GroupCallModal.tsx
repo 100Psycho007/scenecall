@@ -18,9 +18,15 @@ import {
   EyeOff,
   X,
   MessageSquare,
-  UserPlus
+  UserPlus,
+  Disc,
+  Download,
+  SlidersHorizontal,
+  Square
 } from 'lucide-react';
 import { Participant, SlateMetadata, UserRole } from '../../../shared/types.js';
+import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
+import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
 
 export interface CallToast {
   id: string;
@@ -121,9 +127,150 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [showParticipantsDrawer, setShowParticipantsDrawer] = useState(false);
 
+  // Full-call recording state (Video+Audio or Audio-only)
+  const [isCallRecording, setIsCallRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<'video-audio' | 'audio'>('video-audio');
+  const [recordingQuality, setRecordingQuality] = useState<VideoQualityPreset>('720p');
+  const [showRecordMenu, setShowRecordMenu] = useState(false);
+  const [savedRecordings, setSavedRecordings] = useState<
+    { id: string; label: string; url: string; filename: string }[]
+  >([]);
+
+  // Director-only per-person isolated (ISO) video+audio recording
+  const [isoRecordingIds, setIsoRecordingIds] = useState<Set<string>>(new Set());
+  const isoRecordersRef = useRef<Map<string, CallVideoRecorder>>(new Map());
+  const callVideoRecorderRef = useRef<CallVideoRecorder | null>(null);
+  const callAudioRecorderRef = useRef<MultiTrackAudioRecorder | null>(null);
+
   const isDirector = currentUser.role === 'director';
   const effectivePinnedId = globalPinnedId || localPinnedId;
   const onCameraParticipants = participants.filter((p) => !p.isObserver);
+
+  const triggerDownload = (url: string, filename: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  // Record full call: both Video + mixed Audio (or Audio-only)
+  const handleToggleCallRecording = async () => {
+    if (isCallRecording) {
+      try {
+        if (recordingMode === 'video-audio' && callVideoRecorderRef.current) {
+          const { url, filename } = await callVideoRecorderRef.current.stopRecording();
+          callVideoRecorderRef.current = null;
+          callAudioRecorderRef.current?.cleanup();
+          callAudioRecorderRef.current = null;
+          setSavedRecordings((prev) => [
+            { id: `rec-${Date.now()}`, label: `Video+Audio (${recordingQuality})`, url, filename },
+            ...prev.slice(0, 4)
+          ]);
+          triggerDownload(url, filename);
+        } else if (callAudioRecorderRef.current) {
+          const { url } = await callAudioRecorderRef.current.stopRecording();
+          const filename = `scenecall-audio-${Date.now()}.webm`;
+          callAudioRecorderRef.current.cleanup();
+          callAudioRecorderRef.current = null;
+          setSavedRecordings((prev) => [
+            { id: `rec-${Date.now()}`, label: 'Multi-Track Audio', url, filename },
+            ...prev.slice(0, 4)
+          ]);
+          triggerDownload(url, filename);
+        }
+      } catch (err) {
+        console.error('Stop recording failed:', err);
+      } finally {
+        setIsCallRecording(false);
+      }
+      return;
+    }
+
+    setShowRecordMenu(false);
+
+    if (recordingMode === 'video-audio') {
+      // Pick the primary video track (pinned participant, first remote stream, or local stream)
+      const primaryStream =
+        (effectivePinnedId && remoteStreams.get(effectivePinnedId)) ||
+        Array.from(remoteStreams.values())[0] ||
+        localStream;
+
+      if (!primaryStream) return;
+
+      // Mix local + all remote audio tracks so everyone's voice is captured alongside the video
+      const combinedTracks: MediaStreamTrack[] = [...primaryStream.getVideoTracks()];
+      try {
+        const mixer = new MultiTrackAudioRecorder();
+        const mixedAudioStream = mixer.initializeMixer(
+          localStream || new MediaStream(),
+          remoteStreams
+        );
+        for (const t of mixedAudioStream.getAudioTracks()) {
+          combinedTracks.push(t);
+        }
+        callAudioRecorderRef.current = mixer;
+      } catch {
+        for (const t of primaryStream.getAudioTracks()) {
+          combinedTracks.push(t);
+        }
+      }
+
+      const combinedStream = new MediaStream(combinedTracks);
+      const vRecorder = new CallVideoRecorder(recordingQuality);
+      if (vRecorder.startRecording(combinedStream)) {
+        callVideoRecorderRef.current = vRecorder;
+        setIsCallRecording(true);
+      }
+    } else {
+      const mixer = new MultiTrackAudioRecorder();
+      mixer.initializeMixer(localStream || new MediaStream(), remoteStreams);
+      if (mixer.startRecording()) {
+        callAudioRecorderRef.current = mixer;
+        setIsCallRecording(true);
+      }
+    }
+  };
+
+  // Director-only: Record an individual participant's isolated Video + Audio stream
+  const handleToggleIsoRecording = async (participant: Participant) => {
+    if (!isDirector) return;
+
+    const existing = isoRecordersRef.current.get(participant.id);
+    if (existing) {
+      try {
+        const { url, filename } = await existing.stopRecording();
+        const safeName = participant.name.replace(/[^a-z0-9_-]/gi, '_');
+        const isoFilename = `ISO-${safeName}-${filename}`;
+        setSavedRecordings((prev) => [
+          { id: `iso-${Date.now()}`, label: `ISO: ${participant.name}`, url, filename: isoFilename },
+          ...prev.slice(0, 4)
+        ]);
+        triggerDownload(url, isoFilename);
+      } catch (err) {
+        console.error('Stop ISO recording failed:', err);
+      } finally {
+        isoRecordersRef.current.delete(participant.id);
+        setIsoRecordingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(participant.id);
+          return next;
+        });
+      }
+      return;
+    }
+
+    const stream =
+      participant.id === currentUser.id ? localStream : remoteStreams.get(participant.id);
+    if (!stream) return;
+
+    const recorder = new CallVideoRecorder(recordingQuality);
+    if (recorder.startRecording(stream)) {
+      isoRecordersRef.current.set(participant.id, recorder);
+      setIsoRecordingIds((prev) => new Set(prev).add(participant.id));
+    }
+  };
 
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -248,19 +395,45 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
         {/* Subtle bottom scrim for legibility */}
         <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-none" />
 
-        {/* Pin Button */}
-        <button
-          type="button"
-          onClick={() => handlePinClick(participant.id)}
-          className={`absolute top-2.5 right-2.5 p-1.5 rounded-full backdrop-blur-md transition-all ${
-            isPinned
-              ? 'bg-amber-400 text-[#111b21] shadow'
-              : 'bg-black/45 text-white/85 hover:bg-black/70 hover:text-white'
-          }`}
-          title={isPinned ? 'Unpin' : isDirector ? 'Pin for Everyone' : 'Pin on My Screen'}
-        >
-          {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-        </button>
+        {/* Top-Right Tile Actions: Director ISO Record + Pin */}
+        <div className="absolute top-2.5 right-2.5 flex items-center space-x-1.5">
+          {isDirector && stream && (
+            <button
+              type="button"
+              onClick={() => handleToggleIsoRecording(participant)}
+              className={`px-2 py-1 rounded-full backdrop-blur-md text-[10px] font-bold flex items-center space-x-1 transition-all ${
+                isoRecordingIds.has(participant.id)
+                  ? 'bg-red-600 text-white animate-pulse shadow-lg'
+                  : 'bg-black/50 text-white/85 hover:bg-red-600/90 hover:text-white'
+              }`}
+              title={
+                isoRecordingIds.has(participant.id)
+                  ? `Stop recording ${participant.name}`
+                  : `Director Only: Record ${participant.name} (Video + Audio ISO)`
+              }
+            >
+              {isoRecordingIds.has(participant.id) ? (
+                <Square className="w-2.5 h-2.5 fill-current" />
+              ) : (
+                <Disc className="w-3 h-3 text-red-400" />
+              )}
+              <span>{isoRecordingIds.has(participant.id) ? 'STOP' : 'ISO'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => handlePinClick(participant.id)}
+            className={`p-1.5 rounded-full backdrop-blur-md transition-all ${
+              isPinned
+                ? 'bg-amber-400 text-[#111b21] shadow'
+                : 'bg-black/45 text-white/85 hover:bg-black/70 hover:text-white'
+            }`}
+            title={isPinned ? 'Unpin' : isDirector ? 'Pin for Everyone' : 'Pin on My Screen'}
+          >
+            {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+          </button>
+        </div>
 
         {/* Name & Mute Pill */}
         <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
@@ -409,14 +582,99 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
       </div>
 
       {/* Bottom Floating Control Bar */}
-      <div className="px-3 pb-4 pt-2 flex items-center justify-center flex-shrink-0 z-20">
-        <div className="wa-call-pill rounded-full px-3 sm:px-4 py-2 flex items-center space-x-2 sm:space-x-2.5 shadow-2xl">
+      <div className="px-3 pb-4 pt-2 flex flex-col items-center space-y-2 flex-shrink-0 z-20 relative">
+        {/* Saved Recordings Quick Download Strip */}
+        {savedRecordings.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap justify-center max-w-full px-2">
+            {savedRecordings.slice(0, 3).map((rec) => (
+              <a
+                key={rec.id}
+                href={rec.url}
+                download={rec.filename}
+                className="bg-[#202c33]/95 border border-[#00a884]/40 text-[#00a884] hover:bg-[#2a3942] text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1 shadow"
+              >
+                <Download className="w-3 h-3" />
+                <span>{rec.label}</span>
+              </a>
+            ))}
+          </div>
+        )}
+
+        {/* Recording Settings Popover (Video+Audio vs Audio-only + Quality) */}
+        {showRecordMenu && (
+          <div className="bg-[#182229] border border-[#2a3942] rounded-2xl p-3 shadow-2xl w-72 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[#e9edef]">Recording Options</span>
+              <button
+                type="button"
+                onClick={() => setShowRecordMenu(false)}
+                className="text-[#8696a0] hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRecordingMode('video-audio')}
+                className={`py-1.5 px-2 rounded-lg font-medium border transition-colors ${
+                  recordingMode === 'video-audio'
+                    ? 'bg-[#00a884]/20 border-[#00a884] text-[#00a884]'
+                    : 'bg-[#111b21] border-[#2a3942] text-[#8696a0]'
+                }`}
+              >
+                Video + Audio
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecordingMode('audio')}
+                className={`py-1.5 px-2 rounded-lg font-medium border transition-colors ${
+                  recordingMode === 'audio'
+                    ? 'bg-[#00a884]/20 border-[#00a884] text-[#00a884]'
+                    : 'bg-[#111b21] border-[#2a3942] text-[#8696a0]'
+                }`}
+              >
+                Audio Only
+              </button>
+            </div>
+            {recordingMode === 'video-audio' && (
+              <div className="grid grid-cols-4 gap-1">
+                {(['1080p', '720p', '480p', 'auto'] as VideoQualityPreset[]).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setRecordingQuality(q)}
+                    className={`py-1 rounded-md text-[11px] font-mono border ${
+                      recordingQuality === q
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-[#111b21] border-[#2a3942] text-[#8696a0]'
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleToggleCallRecording}
+              className="w-full py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-semibold flex items-center justify-center space-x-1.5"
+            >
+              <Disc className="w-3.5 h-3.5" />
+              <span>
+                Start {recordingMode === 'video-audio' ? `Video + Audio (${recordingQuality})` : 'Audio'} Recording
+              </span>
+            </button>
+          </div>
+        )}
+
+        <div className="wa-call-pill rounded-full px-3 sm:px-4 py-2 flex items-center space-x-1.5 sm:space-x-2.5 shadow-2xl">
           {!currentUser.isObserver && (
             <>
               <button
                 type="button"
                 onClick={handleAudioToggle}
-                className={`p-3 rounded-full transition-colors ${
+                className={`p-2.5 sm:p-3 rounded-full transition-colors ${
                   isAudioMuted
                     ? 'bg-white text-[#111b21]'
                     : 'bg-white/10 text-white hover:bg-white/20'
@@ -429,7 +687,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               <button
                 type="button"
                 onClick={handleVideoToggle}
-                className={`p-3 rounded-full transition-colors ${
+                className={`p-2.5 sm:p-3 rounded-full transition-colors ${
                   isVideoMuted
                     ? 'bg-white text-[#111b21]'
                     : 'bg-white/10 text-white hover:bg-white/20'
@@ -442,7 +700,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               <button
                 type="button"
                 onClick={() => onSwitchCamera()}
-                className="p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+                className="p-2.5 sm:p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
                 title="Switch Camera"
               >
                 <SwitchCamera className="w-5 h-5" />
@@ -450,10 +708,32 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
             </>
           )}
 
+          {/* Record Video + Audio Button */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isCallRecording) {
+                handleToggleCallRecording();
+              } else {
+                setShowRecordMenu((s) => !s);
+              }
+            }}
+            className={`p-2.5 sm:p-3 rounded-full transition-colors ${
+              isCallRecording
+                ? 'bg-red-600 text-white animate-pulse shadow-lg'
+                : showRecordMenu
+                ? 'bg-red-500/30 text-red-300'
+                : 'bg-white/10 text-red-400 hover:bg-white/20'
+            }`}
+            title={isCallRecording ? 'Stop Recording & Download' : 'Record Video + Audio'}
+          >
+            {isCallRecording ? <Square className="w-5 h-5 fill-current" /> : <Disc className="w-5 h-5" />}
+          </button>
+
           <button
             type="button"
             onClick={onMinimizeToChat}
-            className="p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+            className="p-2.5 sm:p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
             title="Open Chat (Keep Call Running)"
           >
             <MessageSquare className="w-5 h-5" />
@@ -464,12 +744,12 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowParticipantsDrawer((s) => !s)}
-                className={`p-3 rounded-full transition-colors relative ${
+                className={`p-2.5 sm:p-3 rounded-full transition-colors relative ${
                   showParticipantsDrawer
                     ? 'bg-[#00a884] text-[#111b21]'
                     : 'bg-white/10 text-white hover:bg-white/20'
                 }`}
-                title="Manage Roles & Pinning"
+                title="Manage Roles, Pinning & Individual ISO Recording"
               >
                 <Users className="w-5 h-5" />
                 <span className="absolute -top-0.5 -right-0.5 bg-[#00a884] text-[#111b21] text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center">
@@ -480,8 +760,8 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
               <button
                 type="button"
                 onClick={onOpenDirectorConsole}
-                className="p-3 rounded-full bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 transition-colors"
-                title="Director Production Console"
+                className="p-2.5 sm:p-3 rounded-full bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 transition-colors"
+                title="Director Production Console (Takes, Slate & Network FX)"
               >
                 <Clapperboard className="w-5 h-5" />
               </button>
@@ -491,7 +771,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           <button
             type="button"
             onClick={onEndCall}
-            className="p-3 px-5 rounded-full bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg"
+            className="p-2.5 sm:p-3 px-4 sm:px-5 rounded-full bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg"
             title="End Call"
           >
             <PhoneOff className="w-5 h-5" />
@@ -569,18 +849,37 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                     </div>
 
                     {!p.isObserver && (
-                      <button
-                        type="button"
-                        onClick={() => handlePinClick(p.id)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center space-x-1 transition-colors ${
-                          isPinned
-                            ? 'bg-amber-400 text-[#111b21]'
-                            : 'bg-[#111b21] text-[#e9edef] border border-[#2a3942] hover:border-amber-400'
-                        }`}
-                      >
-                        {isPinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-                        <span>{isPinned ? 'Unpin' : 'Pin'}</span>
-                      </button>
+                      <div className="flex items-center space-x-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleIsoRecording(p)}
+                          className={`px-2 py-1 rounded-lg text-xs font-medium flex items-center space-x-1 transition-colors ${
+                            isoRecordingIds.has(p.id)
+                              ? 'bg-red-600 text-white animate-pulse'
+                              : 'bg-[#111b21] text-red-400 border border-[#2a3942] hover:border-red-500'
+                          }`}
+                          title={`Record ${p.name} individually (Video + Audio)`}
+                        >
+                          {isoRecordingIds.has(p.id) ? (
+                            <Square className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Disc className="w-3 h-3" />
+                          )}
+                          <span>{isoRecordingIds.has(p.id) ? 'Stop' : 'Rec ISO'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePinClick(p.id)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium flex items-center space-x-1 transition-colors ${
+                            isPinned
+                              ? 'bg-amber-400 text-[#111b21]'
+                              : 'bg-[#111b21] text-[#e9edef] border border-[#2a3942] hover:border-amber-400'
+                          }`}
+                        >
+                          {isPinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                          <span>{isPinned ? 'Unpin' : 'Pin'}</span>
+                        </button>
+                      </div>
                     )}
                   </div>
 
