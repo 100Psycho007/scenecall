@@ -18,7 +18,8 @@ import {
   ChatMessage,
   UserRole,
   SlateMetadata,
-  RecordingSession
+  RecordingSession,
+  NetworkEffectConfig
 } from '../shared/types.js';
 
 const STORAGE_USER_ID = 'scenecall_user_id';
@@ -146,6 +147,7 @@ export const App: React.FC = () => {
   const [activeTakeSlate, setActiveTakeSlate] = useState<SlateMetadata | null>(null);
   const [isRecordingActive, setIsRecordingActive] = useState(false);
   const [recordingSessions, setRecordingSessions] = useState<RecordingSession[]>([]);
+  const [networkEffects, setNetworkEffects] = useState<Record<string, NetworkEffectConfig>>({});
 
   const webrtcManagerRef = useRef<WebRTCManager | null>(null);
 
@@ -281,7 +283,11 @@ export const App: React.FC = () => {
           }
         },
         onNetworkEffectChanged: (config) => {
-          console.log('[NetworkEffect] Applied:', config);
+          if (cancelled || !config) return;
+          setNetworkEffects((prev) => ({
+            ...prev,
+            [config.targetParticipantId]: config
+          }));
         },
         onChatMessage: (incomingMsg: ChatMessage) => {
           if (cancelled) return;
@@ -622,11 +628,13 @@ export const App: React.FC = () => {
           isRecordingActive={isRecordingActive}
           callDuration={callDuration}
           toasts={toasts}
+          networkEffects={networkEffects}
           onToggleAudio={handleToggleAudio}
           onToggleVideo={handleToggleVideo}
           onSwitchCamera={handleSwitchCamera}
           onChangeParticipantRole={handleChangeParticipantRole}
           onPinParticipant={handlePinParticipant}
+          onApplyNetworkPreset={handleApplyNetworkPreset}
           onToggleObserverMode={handleToggleObserverMode}
           onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}
           onMinimizeToChat={() => setIsCallMinimized(true)}

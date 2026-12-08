@@ -21,10 +21,11 @@ import {
   UserPlus,
   Disc,
   Download,
-  SlidersHorizontal,
-  Square
+  Square,
+  WifiOff,
+  ChevronDown
 } from 'lucide-react';
-import { Participant, SlateMetadata, UserRole } from '../../../shared/types.js';
+import { Participant, SlateMetadata, UserRole, NetworkEffectConfig } from '../../../shared/types.js';
 import { CallVideoRecorder, VideoQualityPreset } from '../../webrtc/CallVideoRecorder.js';
 import { MultiTrackAudioRecorder } from '../../webrtc/MultiTrackAudioRecorder.js';
 
@@ -48,11 +49,13 @@ interface GroupCallModalProps {
   isRecordingActive: boolean;
   callDuration: number;
   toasts: CallToast[];
+  networkEffects: Record<string, NetworkEffectConfig>;
   onToggleAudio: () => boolean;
   onToggleVideo: () => boolean;
   onSwitchCamera: () => Promise<boolean>;
   onChangeParticipantRole: (targetId: string, newRole: UserRole) => void;
   onPinParticipant: (targetId: string | null) => void;
+  onApplyNetworkPreset: (targetId: string, preset: 'mild' | 'moderate' | 'severe' | 'off') => void;
   onToggleObserverMode: () => void;
   onOpenDirectorConsole: () => void;
   onMinimizeToChat: () => void;
@@ -63,8 +66,10 @@ const VideoElement: React.FC<{
   stream: MediaStream;
   muted: boolean;
   mirror: boolean;
-}> = ({ stream, muted, mirror }) => {
+  lagProfile?: 'off' | 'mild' | 'moderate' | 'severe' | 'custom';
+}> = ({ stream, muted, mirror, lagProfile = 'off' }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isFrozen, setIsFrozen] = useState(false);
   const trackSignature = stream
     .getTracks()
     .map((t) => `${t.id}:${t.readyState}:${t.enabled}`)
@@ -86,13 +91,70 @@ const VideoElement: React.FC<{
     };
   }, [stream, trackSignature]);
 
+  // Calibrated visual freeze / audio chop simulation when Director enables lag on this person
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || lagProfile === 'off') {
+      setIsFrozen(false);
+      if (el) {
+        el.volume = 1;
+        el.play().catch(() => {});
+      }
+      return;
+    }
+
+    const intervalMs = lagProfile === 'severe' ? 950 : lagProfile === 'moderate' ? 1600 : 2800;
+    const freezeMs = lagProfile === 'severe' ? 650 : lagProfile === 'moderate' ? 420 : 220;
+
+    let resumeTimer: any = null;
+    const loop = setInterval(() => {
+      if (!videoRef.current) return;
+      setIsFrozen(true);
+      videoRef.current.pause();
+      if (!muted && (lagProfile === 'severe' || lagProfile === 'moderate')) {
+        videoRef.current.volume = 0.15;
+      }
+      resumeTimer = setTimeout(() => {
+        if (!videoRef.current) return;
+        setIsFrozen(false);
+        videoRef.current.volume = 1;
+        videoRef.current.play().catch(() => {});
+      }, freezeMs);
+    }, intervalMs);
+
+    return () => {
+      clearInterval(loop);
+      if (resumeTimer) clearTimeout(resumeTimer);
+      setIsFrozen(false);
+      if (videoRef.current) {
+        videoRef.current.volume = 1;
+        videoRef.current.play().catch(() => {});
+      }
+    };
+  }, [lagProfile, muted]);
+
+  const filterClass =
+    lagProfile === 'severe'
+      ? isFrozen
+        ? 'blur-[2.5px] contrast-90 saturate-75'
+        : 'blur-[1.2px]'
+      : lagProfile === 'moderate'
+      ? isFrozen
+        ? 'blur-[1.5px]'
+        : 'blur-[0.5px]'
+      : lagProfile === 'mild' && isFrozen
+      ? 'blur-[0.8px]'
+      : '';
+
   return (
     <video
       ref={videoRef}
       autoPlay
       playsInline
       muted={muted}
-      className={`w-full h-full object-cover ${mirror ? 'transform -scale-x-100' : ''}`}
+      className={`w-full h-full object-cover transition-[filter] duration-150 ${filterClass} ${
+        mirror ? 'transform -scale-x-100' : ''
+      }`}
     />
   );
 };
@@ -111,11 +173,13 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
   isRecordingActive,
   callDuration,
   toasts,
+  networkEffects,
   onToggleAudio,
   onToggleVideo,
   onSwitchCamera,
   onChangeParticipantRole,
   onPinParticipant,
+  onApplyNetworkPreset,
   onToggleObserverMode,
   onOpenDirectorConsole,
   onMinimizeToChat,
@@ -341,7 +405,11 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     ? onCameraParticipants.filter((p) => p.id !== pinnedParticipant.id)
     : onCameraParticipants;
 
-  const renderTile = (participant: Participant, isCompact: boolean = false) => {
+  const renderTile = (
+    participant: Participant,
+    isCompact: boolean = false,
+    isFullBleed: boolean = false
+  ) => {
     const isMe = participant.id === currentUser.id;
     const isSpeaking = activeSpeakerId === participant.id || participant.isSpeaking;
     const isPinned = effectivePinnedId === participant.id;
@@ -350,32 +418,44 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
       stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)
     );
     const mutedVideo = isMe ? isVideoMuted : participant.isVideoMuted;
+    const lagCfg = networkEffects[participant.id];
+    const lagProfile = lagCfg?.enabled ? lagCfg.profileName : 'off';
 
     return (
       <div
         key={participant.id}
-        className={`relative rounded-2xl overflow-hidden bg-[#152028] ring-1 ring-white/10 shadow-xl flex items-center justify-center transition-all duration-200 ${
-          isSpeaking ? 'speaker-active-glow' : ''
-        } ${isPinned ? 'ring-2 ring-amber-400/90' : ''} ${
+        className={`relative overflow-hidden bg-[#152028] flex items-center justify-center transition-all duration-200 ${
+          isFullBleed ? 'rounded-none w-full h-full' : 'rounded-2xl ring-1 ring-white/10 shadow-xl'
+        } ${isSpeaking && !isFullBleed ? 'speaker-active-glow' : ''} ${
+          isPinned && !isFullBleed ? 'ring-2 ring-amber-400/90' : ''
+        } ${
           isCompact
             ? 'h-full aspect-video flex-shrink-0 min-w-[128px] sm:min-w-[168px]'
             : 'w-full h-full'
         }`}
       >
         {stream && hasVideoTrack && !mutedVideo ? (
-          <VideoElement stream={stream} muted={isMe} mirror={isMe} />
+          <VideoElement stream={stream} muted={isMe} mirror={isMe} lagProfile={lagProfile} />
         ) : (
           <div className="flex flex-col items-center justify-center space-y-2 p-3">
             <div
               className={`${
-                isCompact ? 'w-11 h-11 text-sm' : 'w-20 h-20 text-2xl'
+                isCompact ? 'w-11 h-11 text-sm' : 'w-24 h-24 text-3xl'
               } rounded-full bg-[#00a884]/15 ring-1 ring-[#00a884]/40 flex items-center justify-center font-bold text-[#00a884]`}
             >
               {getInitials(participant.name)}
             </div>
-            <span className="text-xs sm:text-sm font-medium text-[#e9edef] truncate max-w-[130px]">
+            <span className="text-xs sm:text-sm font-medium text-[#e9edef] truncate max-w-[140px]">
               {participant.name}
             </span>
+          </div>
+        )}
+
+        {/* WhatsApp-style Poor Connection pill when lag simulation is active */}
+        {lagProfile !== 'off' && (
+          <div className="absolute top-3 left-3 z-10 bg-black/65 backdrop-blur-md border border-amber-500/30 text-amber-300 text-[11px] font-medium px-2.5 py-1 rounded-full flex items-center space-x-1.5">
+            <WifiOff className="w-3 h-3 animate-pulse" />
+            <span>{lagProfile === 'severe' ? 'Reconnecting...' : 'Poor connection'}</span>
           </div>
         )}
 
@@ -456,63 +536,69 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
     );
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-[#091016] flex flex-col overflow-hidden select-none safe-area-shell">
-      {/* Top Bar */}
-      <div className="px-3 sm:px-5 py-2.5 bg-[#111b21]/90 backdrop-blur-md border-b border-white/5 flex items-center justify-between gap-2 flex-shrink-0 z-20">
-        <div className="flex items-center space-x-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={onMinimizeToChat}
-            className="p-2 rounded-full bg-white/5 hover:bg-white/15 text-[#e9edef] transition-colors flex-shrink-0"
-            title="Open Chat (Stay in Call)"
-          >
-            <MessageSquare className="w-4 h-4" />
-          </button>
+  // Authentic WhatsApp 1-to-1 PiP layout when 2 on-camera people (me + 1 remote) and nobody is pinned
+  const isWhatsAppOneToOneLayout =
+    !pinnedParticipant &&
+    !currentUser.isObserver &&
+    onCameraParticipants.length === 2 &&
+    onCameraParticipants.some((p) => p.id === currentUser.id);
+  const whatsAppRemotePeer = isWhatsAppOneToOneLayout
+    ? onCameraParticipants.find((p) => p.id !== currentUser.id) || null
+    : null;
 
-          <div className="min-w-0">
-            <div className="flex items-center space-x-2">
-              <h2 className="text-[#e9edef] font-semibold text-sm sm:text-base leading-tight truncate">
-                {roomName}
-              </h2>
-              {currentUser.isObserver && (
-                <span className="text-[10px] bg-purple-500/25 border border-purple-400/30 text-purple-200 px-2 py-0.5 rounded-full font-medium flex items-center space-x-1 flex-shrink-0">
-                  <EyeOff className="w-3 h-3" />
-                  <span className="hidden xs:inline">{isDirector ? 'Invisible' : 'Observer'}</span>
-                </span>
-              )}
-            </div>
-            <div className="flex items-center space-x-1.5 text-[11px] text-[#8696a0]">
-              <span className="font-mono text-[#00a884]">{formatDuration(callDuration)}</span>
-              <span>•</span>
-              <span>{onCameraParticipants.length} on screen</span>
-              <span className="hidden sm:inline">•</span>
-              <span className="hidden sm:inline-flex items-center text-emerald-400/90">
-                <Lock className="w-3 h-3 mr-0.5" /> Encrypted
+  return (
+    <div className="fixed inset-0 z-50 bg-[#0b141a] flex flex-col overflow-hidden select-none safe-area-shell">
+      {/* Authentic WhatsApp Translucent Top Header */}
+      <div className="relative px-3 sm:px-5 pt-3 pb-2.5 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between gap-2 flex-shrink-0 z-20">
+        <button
+          type="button"
+          onClick={onMinimizeToChat}
+          className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors flex-shrink-0"
+          title="Minimize to Chat"
+        >
+          <ChevronDown className="w-5 h-5" />
+        </button>
+
+        {/* Centered WhatsApp Contact / Room Title + Encrypted + Timer */}
+        <div className="flex flex-col items-center text-center min-w-0 flex-1">
+          <div className="flex items-center space-x-1.5 max-w-full">
+            <h2 className="text-white font-semibold text-base leading-tight truncate drop-shadow">
+              {whatsAppRemotePeer ? whatsAppRemotePeer.name : roomName}
+            </h2>
+            {currentUser.isObserver && (
+              <span className="text-[10px] bg-purple-500/30 border border-purple-400/40 text-purple-200 px-2 py-0.5 rounded-full font-medium flex items-center space-x-1 flex-shrink-0">
+                <EyeOff className="w-3 h-3" />
+                <span>{isDirector ? 'Invisible' : 'Observer'}</span>
               </span>
-            </div>
+            )}
+          </div>
+          <div className="flex items-center space-x-1.5 text-[11px] text-white/80 drop-shadow mt-0.5">
+            <Lock className="w-3 h-3 text-white/75" />
+            <span>End-to-end encrypted</span>
+            <span>•</span>
+            <span className="font-mono text-white">{formatDuration(callDuration)}</span>
           </div>
         </div>
 
-        <div className="flex items-center space-x-2 flex-shrink-0">
+        <div className="flex items-center space-x-1.5 flex-shrink-0">
           {/* Director-only Invite Button */}
           {isDirector && inviteLink && (
             <button
               type="button"
               onClick={handleShareInvite}
-              className="bg-[#00a884] hover:bg-[#06cf9c] text-[#111b21] px-3 py-1.5 rounded-full flex items-center space-x-1.5 text-xs font-semibold shadow transition-colors"
+              className="bg-[#00a884] hover:bg-[#06cf9c] text-[#111b21] px-2.5 py-1.5 rounded-full flex items-center space-x-1 text-xs font-semibold shadow transition-colors"
               title="Share Invite Link (Director Only)"
             >
               {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-              <span>{copiedInvite ? 'Copied!' : roomCode ? roomCode : 'Invite'}</span>
+              <span className="hidden sm:inline">{copiedInvite ? 'Copied!' : roomCode || 'Invite'}</span>
             </button>
           )}
 
           {/* Recording Badge */}
           {isRecordingActive && activeTakeSlate && (
-            <div className="bg-red-600/90 text-white px-2.5 py-1 rounded-full flex items-center space-x-1.5 shadow animate-pulse">
-              <Radio className="w-3.5 h-3.5" />
-              <span className="text-[11px] font-bold font-mono uppercase">
+            <div className="bg-red-600/90 text-white px-2.5 py-1 rounded-full flex items-center space-x-1 shadow animate-pulse">
+              <Radio className="w-3 h-3" />
+              <span className="text-[10px] font-bold font-mono uppercase">
                 REC T{activeTakeSlate.take}
               </span>
             </div>
@@ -544,7 +630,11 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
       )}
 
       {/* Main Video Stage */}
-      <div className="flex-1 p-2.5 sm:p-4 flex flex-col gap-2.5 overflow-hidden min-h-0">
+      <div
+        className={`flex-1 flex flex-col overflow-hidden min-h-0 relative ${
+          isWhatsAppOneToOneLayout ? 'p-0' : 'p-2 sm:p-3 gap-2'
+        }`}
+      >
         {onCameraParticipants.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 space-y-3">
             <div className="w-16 h-16 rounded-full bg-purple-500/15 border border-purple-400/30 flex items-center justify-center text-purple-300">
@@ -559,6 +649,14 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                 : 'On-camera participants will appear here as soon as they join.'}
             </p>
           </div>
+        ) : isWhatsAppOneToOneLayout && whatsAppRemotePeer ? (
+          /* Authentic WhatsApp 1-to-1 Full-Bleed Video + Floating PiP Self-View */
+          <div className="relative w-full h-full">
+            {renderTile(whatsAppRemotePeer, false, true)}
+            <div className="absolute bottom-3 right-3 z-20 w-28 h-40 sm:w-36 sm:h-52 rounded-2xl overflow-hidden shadow-2xl ring-1 ring-white/20">
+              {renderTile(currentUser, true, false)}
+            </div>
+          </div>
         ) : pinnedParticipant ? (
           <>
             <div className="flex-1 min-h-0 w-full max-w-6xl mx-auto">
@@ -572,7 +670,7 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
           </>
         ) : (
           <div
-            className={`w-full h-full max-w-6xl mx-auto grid gap-2.5 ${getGridClass(
+            className={`w-full h-full max-w-6xl mx-auto grid gap-2 ${getGridClass(
               onCameraParticipants.length
             )}`}
           >
@@ -902,6 +1000,42 @@ export const GroupCallModal: React.FC<GroupCallModalProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  {/* Director Per-Person Network Lag Controls */}
+                  {!p.isObserver && (
+                    <div className="flex items-center justify-between pt-1 border-t border-[#2a3942]/70">
+                      <span className="text-[11px] text-[#8696a0] flex items-center space-x-1">
+                        <WifiOff className="w-3 h-3 text-amber-400" />
+                        <span>Lag FX</span>
+                      </span>
+                      <div className="flex items-center space-x-1">
+                        {(['off', 'mild', 'moderate', 'severe'] as const).map((preset) => {
+                          const currentPreset = networkEffects[p.id]?.enabled
+                            ? networkEffects[p.id]?.profileName
+                            : 'off';
+                          const active = currentPreset === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => onApplyNetworkPreset(p.id, preset)}
+                              className={`px-2 py-1 rounded-md text-[10px] font-semibold uppercase transition-colors ${
+                                active
+                                  ? preset === 'off'
+                                    ? 'bg-emerald-500 text-[#111b21]'
+                                    : preset === 'severe'
+                                    ? 'bg-red-600 text-white'
+                                    : 'bg-amber-500 text-[#111b21]'
+                                  : 'bg-[#111b21] text-[#8696a0] hover:text-white'
+                              }`}
+                            >
+                              {preset === 'moderate' ? 'Mod' : preset}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

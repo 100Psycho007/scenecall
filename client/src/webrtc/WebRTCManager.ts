@@ -385,6 +385,9 @@ export class WebRTCManager {
         const { config } = msg.data;
         this.activeNetworkConfig = config;
         this.events.onNetworkEffectChanged(config);
+        if (config && config.targetParticipantId === this.currentParticipant.id) {
+          await this.applySenderNetworkDegradation(config);
+        }
         break;
       }
 
@@ -671,6 +674,45 @@ export class WebRTCManager {
       console.log(`[Recording] Successfully uploaded take track for ${this.currentParticipant.name}`);
     } catch (err) {
       console.error('Failed to upload take track:', err);
+    }
+  }
+
+  // Apply real WebRTC outgoing video bitrate/FPS/resolution throttling on the targeted participant
+  private async applySenderNetworkDegradation(config: NetworkEffectConfig) {
+    const profile = config.enabled ? config.profileName : 'off';
+    const maxBitrate =
+      profile === 'severe' ? 75_000 :
+      profile === 'moderate' ? 180_000 :
+      profile === 'mild' ? 450_000 :
+      2_500_000;
+    const scaleDown =
+      profile === 'severe' ? 4 :
+      profile === 'moderate' ? 2.5 :
+      profile === 'mild' ? 1.5 :
+      1;
+    const maxFramerate =
+      profile === 'severe' ? 4 :
+      profile === 'moderate' ? 10 :
+      profile === 'mild' ? 18 :
+      30;
+
+    for (const pc of this.peerConnections.values()) {
+      for (const sender of pc.getSenders()) {
+        if (sender.track?.kind === 'video') {
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = maxBitrate;
+            params.encodings[0].scaleResolutionDownBy = scaleDown;
+            params.encodings[0].maxFramerate = maxFramerate;
+            await sender.setParameters(params);
+          } catch (err) {
+            console.warn('[NetworkEffect] setParameters skipped:', err);
+          }
+        }
+      }
     }
   }
 
