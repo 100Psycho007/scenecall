@@ -43,7 +43,7 @@ export const JoinLobby: React.FC<JoinLobbyProps> = ({
 }) => {
   const [mode, setMode] = useState<'join' | 'create'>(initialRoomCode ? 'join' : 'create');
   const [userName, setUserName] = useState(initialName);
-  const [role, setRole] = useState<UserRole>(initialRole);
+  const [role, setRole] = useState<UserRole>(initialRoomCode ? 'actor' : initialRole || 'director');
   const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode);
   const [roomNameInput, setRoomNameInput] = useState('');
   const [generatedCode, setGeneratedCode] = useState(() => generateRoomCode());
@@ -192,6 +192,7 @@ export const JoinLobby: React.FC<JoinLobbyProps> = ({
               type="button"
               onClick={() => {
                 setMode('create');
+                setRole('director');
                 setError('');
               }}
               className={`flex items-center justify-center space-x-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
@@ -207,6 +208,7 @@ export const JoinLobby: React.FC<JoinLobbyProps> = ({
               type="button"
               onClick={() => {
                 setMode('join');
+                setRole('actor');
                 setError('');
               }}
               className={`flex items-center justify-center space-x-1.5 py-2 rounded-lg text-xs font-semibold transition-colors ${

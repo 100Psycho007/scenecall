@@ -89,13 +89,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return name.slice(0, 2).toUpperCase() || 'SC';
   };
 
-  const participantNames = participants.map(p => p.name).join(', ');
+  const isDirector = currentUser.role === 'director';
+  const visibleParticipants = isDirector
+    ? participants
+    : participants.filter((p) => !p.isObserver);
+  const participantNames = visibleParticipants.map(p => p.name).join(', ');
   const subtitle =
     connectionState !== 'connected'
-      ? `Connecting to room ${conversation.id}...`
-      : participants.length > 1
-      ? `${participants.length} online: ${participantNames}`
-      : `Room ${conversation.id} • Tap Invite to add people`;
+      ? 'Connecting...'
+      : visibleParticipants.length > 1
+      ? `${visibleParticipants.length} online: ${participantNames}`
+      : isDirector
+      ? `Room ${conversation.id} • Tap Invite to add people`
+      : 'Connected • Encrypted';
 
   return (
     <div className={`flex-1 flex flex-col h-full bg-[#0b141a] relative select-none min-w-0 ${className}`}>
@@ -127,15 +133,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         {/* Call & Invite Actions */}
         <div className="flex items-center space-x-1 md:space-x-2 text-wa-text-secondary-dark flex-shrink-0">
-          <button
-            type="button"
-            onClick={handleShareInvite}
-            className="flex items-center space-x-1 px-2.5 py-1.5 rounded-full bg-[#00a884]/15 text-[#00a884] hover:bg-[#00a884]/25 text-xs font-medium transition-colors"
-            title="Share Invite Link & Room Code"
-          >
-            {copied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{copied ? 'Copied!' : 'Invite'}</span>
-          </button>
+          {isDirector && (
+            <button
+              type="button"
+              onClick={handleShareInvite}
+              className="flex items-center space-x-1 px-2.5 py-1.5 rounded-full bg-[#00a884]/15 text-[#00a884] hover:bg-[#00a884]/25 text-xs font-medium transition-colors"
+              title="Share Invite Link & Room Code (Director Only)"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{copied ? 'Copied!' : 'Invite'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -168,8 +176,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       </div>
 
-      {/* Invite Banner when alone in room */}
-      {participants.length <= 1 && (
+      {/* Invite Banner (Director Only) */}
+      {isDirector && participants.length <= 1 && (
         <div className="bg-[#182229] border-b border-wa-border-dark px-4 py-2 flex items-center justify-between gap-2 text-xs">
           <div className="text-wa-text-secondary-dark truncate">
             Share code <span className="font-mono font-bold text-[#00a884]">{conversation.id}</span> so others can join this call
@@ -190,7 +198,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="flex justify-center my-2">
           <div className="bg-[#182229] border border-wa-border-dark text-[#ffd279] text-[11px] px-3 py-1.5 rounded-lg flex items-center space-x-1.5 shadow-sm max-w-md text-center">
             <Lock className="w-3.5 h-3.5 flex-shrink-0" />
-            <span>Room {conversation.id} is live. Tap the video icon above to start calling.</span>
+            <span>
+              {isDirector
+                ? `Room ${conversation.id} is live. Tap the video icon above to monitor or start calling.`
+                : 'Messages and calls are encrypted. Tap the video icon above to join the call.'}
+            </span>
           </div>
         </div>
 

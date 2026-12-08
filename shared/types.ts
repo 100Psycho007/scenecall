@@ -106,6 +106,9 @@ export interface SignalingMessage {
     | 'take-state-update'
     | 'network-effect-update'
     | 'chat-message'
+    | 'role-changed'
+    | 'pin-participant'
+    | 'visibility-changed'
     | 'ping'
     | 'pong'
     | 'error';

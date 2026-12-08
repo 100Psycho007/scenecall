@@ -82,6 +82,18 @@ export class SignalingServer {
         this.handleChatMessage(conn, msg);
         break;
 
+      case 'role-changed':
+        this.handleRoleChanged(conn, msg);
+        break;
+
+      case 'pin-participant':
+        this.handlePinParticipant(conn, msg);
+        break;
+
+      case 'visibility-changed':
+        this.handleVisibilityChanged(conn, msg);
+        break;
+
       case 'ping':
         conn.ws.send(JSON.stringify({ type: 'pong' }));
         break;
@@ -99,11 +111,16 @@ export class SignalingServer {
       const payload = verifyToken(token);
       if (payload) {
         verifiedRole = payload.role;
-        participant.isObserver = Boolean(payload.isObserver);
       }
     }
 
     participant.role = verifiedRole;
+    // Directors and Observers are invisible (private monitoring) by default unless explicitly set otherwise
+    if (verifiedRole === 'director' || verifiedRole === 'observer') {
+      participant.isObserver = participant.isObserver !== false;
+    } else {
+      participant.isObserver = false;
+    }
     conn.userId = participant.id;
     conn.roomId = roomId;
     conn.participant = participant;
@@ -112,26 +129,25 @@ export class SignalingServer {
     roomManager.getOrCreateRoom(roomId, roomId, participant.id);
     roomManager.addParticipant(roomId, participant);
 
-    // Notify caller with current participants list
-    // Observers see all participants. Normal actors see non-observers to preserve on-camera privacy
-    const isObserver = participant.isObserver;
-    const participants = roomManager.getParticipants(roomId, true);
+    // Send participants list: Directors & Observers see everyone; Actors only see on-camera participants
+    const canSeeAll = participant.role === 'director' || participant.isObserver;
+    const allParticipants = roomManager.getParticipants(roomId, true);
 
     this.send(conn.ws, {
       type: 'participants-list',
       roomId,
       data: {
-        participants: isObserver ? participants : participants.filter(p => !p.isObserver)
+        participants: canSeeAll ? allParticipants : allParticipants.filter(p => !p.isObserver)
       }
     });
 
-    // Notify existing participants
+    // Notify existing participants (only notify directors/observers when an invisible user joins)
     this.broadcastToRoom(roomId, {
       type: 'participant-joined',
       roomId,
       senderId: participant.id,
       data: { participant }
-    }, conn.userId, !participant.isObserver);
+    }, conn.userId, participant.isObserver);
   }
 
   private handleRelayMessage(conn: ClientConnection, msg: SignalingMessage) {
@@ -273,6 +289,89 @@ export class SignalingServer {
     });
   }
 
+  private handleRoleChanged(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') {
+      this.send(conn.ws, { type: 'error', data: { message: 'Unauthorized: Only Director can change roles' } });
+      return;
+    }
+
+    const { targetParticipantId, newRole } = msg.data || {};
+    if (!targetParticipantId || !['director', 'actor', 'observer'].includes(newRole)) return;
+
+    const isObserver = newRole === 'director' || newRole === 'observer';
+    const updated = roomManager.updateParticipantState(conn.roomId, targetParticipantId, {
+      role: newRole,
+      isObserver
+    });
+    if (!updated) return;
+
+    // Update live connection reference too
+    const targetConn = this.userClients.get(targetParticipantId);
+    if (targetConn && targetConn.participant) {
+      targetConn.participant.role = newRole;
+      targetConn.participant.isObserver = isObserver;
+    }
+
+    // Broadcast updated role and full appropriate list to everyone in the room
+    for (const client of this.clients.values()) {
+      if (client.roomId === conn.roomId && client.ws.readyState === WebSocket.OPEN) {
+        const canSeeAll = client.participant?.role === 'director' || client.participant?.isObserver;
+        const allParticipants = roomManager.getParticipants(conn.roomId, true);
+        this.send(client.ws, {
+          type: 'role-changed',
+          roomId: conn.roomId,
+          senderId: conn.userId,
+          data: {
+            targetParticipantId,
+            newRole,
+            isObserver,
+            participants: canSeeAll ? allParticipants : allParticipants.filter(p => !p.isObserver)
+          }
+        });
+      }
+    }
+  }
+
+  private handlePinParticipant(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') {
+      this.send(conn.ws, { type: 'error', data: { message: 'Unauthorized: Only Director can globally pin' } });
+      return;
+    }
+    const { targetParticipantId } = msg.data || {};
+    this.broadcastToRoom(conn.roomId, {
+      type: 'pin-participant',
+      roomId: conn.roomId,
+      senderId: conn.userId,
+      data: { targetParticipantId: targetParticipantId || null }
+    });
+  }
+
+  private handleVisibilityChanged(conn: ClientConnection, msg: SignalingMessage) {
+    if (!conn.roomId || !conn.participant) return;
+    if (conn.participant.role !== 'director') return;
+    const { isObserver } = msg.data || {};
+    conn.participant.isObserver = Boolean(isObserver);
+    roomManager.updateParticipantState(conn.roomId, conn.userId, {
+      isObserver: Boolean(isObserver)
+    });
+
+    for (const client of this.clients.values()) {
+      if (client.roomId === conn.roomId && client.ws.readyState === WebSocket.OPEN) {
+        const canSeeAll = client.participant?.role === 'director' || client.participant?.isObserver;
+        const allParticipants = roomManager.getParticipants(conn.roomId, true);
+        this.send(client.ws, {
+          type: 'participants-list',
+          roomId: conn.roomId,
+          data: {
+            participants: canSeeAll ? allParticipants : allParticipants.filter(p => !p.isObserver)
+          }
+        });
+      }
+    }
+  }
+
   private handleChatMessage(conn: ClientConnection, msg: SignalingMessage) {
     if (!conn.roomId) return;
     this.broadcastToRoom(conn.roomId, {
@@ -299,11 +398,11 @@ export class SignalingServer {
     }
   }
 
-  private broadcastToRoom(roomId: string, message: SignalingMessage, excludeUserId?: string, onlyNonObservers: boolean = false) {
+  private broadcastToRoom(roomId: string, message: SignalingMessage, excludeUserId?: string, onlyPrivilegedObservers: boolean = false) {
     for (const client of this.clients.values()) {
       if (client.roomId === roomId && client.userId !== excludeUserId) {
-        if (onlyNonObservers && client.participant?.isObserver) {
-          // If only broadcasting to actors, observers still get notified so they can monitor
+        if (onlyPrivilegedObservers && client.participant?.role !== 'director' && !client.participant?.isObserver) {
+          continue;
         }
         if (client.ws.readyState === WebSocket.OPEN) {
           this.send(client.ws, message);

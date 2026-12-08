@@ -1,4 +1,4 @@
-import { Participant, SignalingMessage, SlateMetadata, NetworkEffectConfig, RecordingSession } from '../../shared/types.js';
+import { Participant, SignalingMessage, SlateMetadata, NetworkEffectConfig, RecordingSession, UserRole } from '../../shared/types.js';
 import { getWsUrl, normalizeServerUrl } from '../config.js';
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected';
@@ -8,6 +8,13 @@ export interface WebRTCEvents {
   onParticipantJoined?: (participant: Participant) => void;
   onParticipantLeft?: (participantId: string) => void;
   onParticipantStateChanged?: (participantId: string, updates: Partial<Participant>) => void;
+  onRoleChanged?: (data: {
+    targetParticipantId: string;
+    newRole: UserRole;
+    isObserver: boolean;
+    participants: Participant[];
+  }) => void;
+  onPinnedParticipantChanged?: (targetParticipantId: string | null) => void;
   onConnectionStateChanged?: (state: ConnectionState) => void;
   onRemoteStream: (participantId: string, stream: MediaStream) => void;
   onRemoteStreamRemoved: (participantId: string) => void;
@@ -221,10 +228,10 @@ export class WebRTCManager {
       case 'participants-list': {
         const participants: Participant[] = msg.data.participants;
         this.events.onParticipantsUpdated(participants);
-        // Initiate peer connection to each existing participant
+        // Initiate peer connections to every on-camera participant we aren't connected to yet
         for (const p of participants) {
-          if (p.id !== this.currentParticipant.id && !p.isObserver) {
-            await this.createPeerConnection(p.id, true);
+          if (p.id !== this.currentParticipant.id && !p.isObserver && !this.peerConnections.has(p.id)) {
+            await this.createPeerConnection(p.id, true, this.currentParticipant.isObserver);
           }
         }
         break;
@@ -235,7 +242,13 @@ export class WebRTCManager {
         if (newParticipant.id !== this.currentParticipant.id) {
           this.events.onParticipantJoined?.(newParticipant);
           if (!newParticipant.isObserver) {
-            await this.createPeerConnection(newParticipant.id, false);
+            if (this.currentParticipant.isObserver) {
+              // Invisible Director/Observer initiates a recvonly offer so the new Actor streams to them
+              await this.createPeerConnection(newParticipant.id, true, true);
+            } else if (!this.peerConnections.has(newParticipant.id)) {
+              // On-camera peer waits for the newcomer's offer
+              await this.createPeerConnection(newParticipant.id, false, false);
+            }
           }
         }
         break;
@@ -245,6 +258,43 @@ export class WebRTCManager {
         const participantId = msg.data.participantId;
         this.closePeerConnection(participantId);
         this.events.onParticipantLeft?.(participantId);
+        break;
+      }
+
+      case 'role-changed': {
+        const { targetParticipantId, newRole, isObserver, participants } = msg.data || {};
+        if (targetParticipantId === this.currentParticipant.id) {
+          const wasObserver = this.currentParticipant.isObserver;
+          this.currentParticipant.role = newRole;
+          this.currentParticipant.isObserver = Boolean(isObserver);
+          // If visibility changed, renegotiate cleanly with all on-camera peers
+          if (wasObserver !== this.currentParticipant.isObserver) {
+            for (const peerId of Array.from(this.peerConnections.keys())) {
+              this.closePeerConnection(peerId);
+            }
+            for (const p of (participants || []) as Participant[]) {
+              if (p.id !== this.currentParticipant.id && !p.isObserver) {
+                await this.createPeerConnection(p.id, true, this.currentParticipant.isObserver);
+              }
+            }
+          }
+        } else if (isObserver) {
+          // Target became invisible: close their remote stream on actors' screens
+          if (!this.currentParticipant.isObserver) {
+            this.closePeerConnection(targetParticipantId);
+          }
+        } else {
+          // Target became on-camera: connect to receive their video
+          if (!this.peerConnections.has(targetParticipantId)) {
+            await this.createPeerConnection(targetParticipantId, true, this.currentParticipant.isObserver);
+          }
+        }
+        this.events.onRoleChanged?.({ targetParticipantId, newRole, isObserver, participants: participants || [] });
+        break;
+      }
+
+      case 'pin-participant': {
+        this.events.onPinnedParticipantChanged?.(msg.data?.targetParticipantId || null);
         break;
       }
 
@@ -261,16 +311,23 @@ export class WebRTCManager {
       case 'offer': {
         const { sdp } = msg.data;
         const senderId = msg.senderId!;
-        const pc = await this.getOrCreatePeerConnection(senderId, false);
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        await this.flushIceCandidates(senderId, pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        this.sendSignaling({
-          type: 'answer',
-          targetId: senderId,
-          data: { sdp: answer }
-        });
+        const pc = await this.getOrCreatePeerConnection(senderId, false, this.currentParticipant.isObserver);
+        try {
+          if (pc.signalingState !== 'stable') {
+            await pc.setLocalDescription({ type: 'rollback' });
+          }
+          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await this.flushIceCandidates(senderId, pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          this.sendSignaling({
+            type: 'answer',
+            targetId: senderId,
+            data: { sdp: answer }
+          });
+        } catch (err) {
+          console.error('[WebRTC] Offer handling error:', err);
+        }
         break;
       }
 
@@ -278,9 +335,13 @@ export class WebRTCManager {
         const { sdp } = msg.data;
         const senderId = msg.senderId!;
         const pc = this.peerConnections.get(senderId);
-        if (pc) {
-          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-          await this.flushIceCandidates(senderId, pc);
+        if (pc && pc.signalingState === 'have-local-offer') {
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            await this.flushIceCandidates(senderId, pc);
+          } catch (err) {
+            console.error('[WebRTC] Answer handling error:', err);
+          }
         }
         break;
       }
@@ -334,28 +395,72 @@ export class WebRTCManager {
     }
   }
 
-  private async createPeerConnection(remoteUserId: string, isInitiator: boolean): Promise<RTCPeerConnection> {
+  private async createPeerConnection(
+    remoteUserId: string,
+    isInitiator: boolean,
+    receiveOnly: boolean = false
+  ): Promise<RTCPeerConnection> {
+    const existing = this.peerConnections.get(remoteUserId);
+    if (existing) {
+      existing.close();
+      this.peerConnections.delete(remoteUserId);
+    }
+
     const pc = new RTCPeerConnection({
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        {
+          urls: 'turn:openrelay.metered.ca:80',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        }
+      ],
+      iceCandidatePoolSize: 4
     });
 
     this.peerConnections.set(remoteUserId, pc);
 
-    // Add local tracks if available
-    if (this.localStream) {
+    if (receiveOnly) {
+      // Invisible Director/Observer receives video & audio without sending their own camera/mic
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    } else if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
         pc.addTrack(track, this.localStream);
       }
     }
 
-    // Handle remote media track
+    // Handle remote media tracks (create a fresh MediaStream so React always re-renders)
     pc.ontrack = (event) => {
-      const stream = event.streams[0] || new MediaStream([event.track]);
-      this.remoteStreams.set(remoteUserId, stream);
-      this.events.onRemoteStream(remoteUserId, stream);
+      const prevStream = this.remoteStreams.get(remoteUserId);
+      const tracksMap = new Map<string, MediaStreamTrack>();
+      if (prevStream) {
+        for (const t of prevStream.getTracks()) {
+          tracksMap.set(t.id, t);
+        }
+      }
+      if (event.streams && event.streams[0]) {
+        for (const t of event.streams[0].getTracks()) {
+          tracksMap.set(t.id, t);
+        }
+      }
+      tracksMap.set(event.track.id, event.track);
+
+      const mergedStream = new MediaStream(Array.from(tracksMap.values()));
+      this.remoteStreams.set(remoteUserId, mergedStream);
+      this.events.onRemoteStream(remoteUserId, mergedStream);
     };
 
     // Handle ICE candidates
@@ -369,8 +474,18 @@ export class WebRTCManager {
       }
     };
 
+    // Auto-recover ICE on transient network drop
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' && isInitiator) {
+        pc.restartIce();
+      }
+    };
+
     if (isInitiator) {
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true
+      });
       await pc.setLocalDescription(offer);
       this.sendSignaling({
         type: 'offer',
@@ -382,10 +497,14 @@ export class WebRTCManager {
     return pc;
   }
 
-  private async getOrCreatePeerConnection(remoteUserId: string, isInitiator: boolean): Promise<RTCPeerConnection> {
+  private async getOrCreatePeerConnection(
+    remoteUserId: string,
+    isInitiator: boolean,
+    receiveOnly: boolean = false
+  ): Promise<RTCPeerConnection> {
     const existing = this.peerConnections.get(remoteUserId);
     if (existing) return existing;
-    return this.createPeerConnection(remoteUserId, isInitiator);
+    return this.createPeerConnection(remoteUserId, isInitiator, receiveOnly);
   }
 
   private async flushIceCandidates(remoteUserId: string, pc: RTCPeerConnection) {
@@ -574,6 +693,28 @@ export class WebRTCManager {
     this.sendSignaling({
       type: 'network-effect-update',
       data: { targetParticipantId, preset }
+    });
+  }
+
+  changeParticipantRole(targetParticipantId: string, newRole: UserRole) {
+    this.sendSignaling({
+      type: 'role-changed',
+      data: { targetParticipantId, newRole }
+    });
+  }
+
+  pinParticipant(targetParticipantId: string | null) {
+    this.sendSignaling({
+      type: 'pin-participant',
+      data: { targetParticipantId }
+    });
+  }
+
+  setObserverVisibility(isObserver: boolean) {
+    this.currentParticipant.isObserver = isObserver;
+    this.sendSignaling({
+      type: 'visibility-changed',
+      data: { isObserver }
     });
   }
 

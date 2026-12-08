@@ -216,9 +216,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
 
                     <div className="flex items-center space-x-1.5 flex-shrink-0">
-                      <span className="text-[10px] font-mono bg-[#182229] text-[#00a884] px-1.5 py-0.5 rounded border border-[#2a3942]">
-                        {conv.id}
-                      </span>
+                      {currentUser.role === 'director' && (
+                        <span className="text-[10px] font-mono bg-[#182229] text-[#00a884] px-1.5 py-0.5 rounded border border-[#2a3942]">
+                          {conv.id}
+                        </span>
+                      )}
                       {isActive && onlineCount > 0 && (
                         <span className="text-[10px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.5 rounded-full font-medium">
                           {onlineCount} live

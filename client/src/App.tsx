@@ -66,7 +66,8 @@ function buildParticipant(id: string, name: string, role: UserRole): Participant
     audioLevel: 0,
     isRecordingConsented: true,
     isRecordingActive: false,
-    isObserver: role === 'observer',
+    // Director and Observer join invisibly (private monitoring) by default
+    isObserver: role === 'director' || role === 'observer',
     networkQuality: 'excellent'
   };
 }
@@ -106,6 +107,7 @@ export const App: React.FC = () => {
   const [activeCallType, setActiveCallType] = useState<'none' | 'one-to-one' | 'group'>('none');
   const [incomingCaller, setIncomingCaller] = useState<Participant | null>(null);
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | null>(null);
+  const [globalPinnedId, setGlobalPinnedId] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
 
@@ -193,6 +195,23 @@ export const App: React.FC = () => {
             prev.map((p) => (p.id === participantId ? { ...p, ...updates } : p))
           );
         },
+        onRoleChanged: ({ targetParticipantId, newRole, isObserver, participants: updatedList }) => {
+          if (cancelled) return;
+          if (targetParticipantId === currentUser.id) {
+            localStorage.setItem(STORAGE_USER_ROLE, newRole);
+            setCurrentUser((prev) => ({ ...prev, role: newRole, isObserver }));
+          }
+          setParticipants(() => {
+            const map = new Map<string, Participant>();
+            for (const p of updatedList) {
+              map.set(p.id, p);
+            }
+            return Array.from(map.values());
+          });
+        },
+        onPinnedParticipantChanged: (targetId) => {
+          if (!cancelled) setGlobalPinnedId(targetId);
+        },
         onRemoteStream: (participantId, stream) => {
           if (cancelled) return;
           setRemoteStreams((prev) => new Map(prev).set(participantId, stream));
@@ -272,7 +291,7 @@ export const App: React.FC = () => {
       setLocalStream(null);
       setRemoteStreams(new Map());
     };
-  }, [activeConversationId, currentUser.id, currentUser.name, currentUser.role, currentUser.isObserver, serverUrl, showLobby]);
+  }, [activeConversationId, currentUser.id, currentUser.name, serverUrl, showLobby]);
 
   // Enter / Create Room from Lobby
   const handleEnterRoom = ({
@@ -414,13 +433,23 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleChangeParticipantRole = (targetId: string, newRole: UserRole) => {
+    webrtcManagerRef.current?.changeParticipantRole(targetId, newRole);
+  };
+
+  const handlePinParticipant = (targetId: string | null) => {
+    setGlobalPinnedId(targetId);
+    webrtcManagerRef.current?.pinParticipant(targetId);
+  };
+
   const handleToggleObserverMode = () => {
     const updated = !currentUser.isObserver;
     const newParticipant = { ...currentUser, isObserver: updated };
     setCurrentUser(newParticipant);
-    if (webrtcManagerRef.current) {
-      webrtcManagerRef.current.currentParticipant.isObserver = updated;
-    }
+    setParticipants((prev) =>
+      prev.map((p) => (p.id === currentUser.id ? { ...p, isObserver: updated } : p))
+    );
+    webrtcManagerRef.current?.setObserverVisibility(updated);
   };
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
@@ -534,15 +563,20 @@ export const App: React.FC = () => {
           roomCode={activeConversation.id}
           inviteLink={inviteLink}
           participants={participants}
-          currentUserId={currentUser.id}
+          currentUser={currentUser}
           localStream={localStream}
           remoteStreams={remoteStreams}
           activeSpeakerId={activeSpeakerId}
+          globalPinnedId={globalPinnedId}
           activeTakeSlate={activeTakeSlate}
           isRecordingActive={isRecordingActive}
           onToggleAudio={handleToggleAudio}
           onToggleVideo={handleToggleVideo}
           onSwitchCamera={handleSwitchCamera}
+          onChangeParticipantRole={handleChangeParticipantRole}
+          onPinParticipant={handlePinParticipant}
+          onToggleObserverMode={handleToggleObserverMode}
+          onOpenDirectorConsole={() => setIsDirectorConsoleOpen(true)}
           onEndCall={handleEndCall}
         />
       )}
