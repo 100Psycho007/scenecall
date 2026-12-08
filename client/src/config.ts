@@ -1,5 +1,5 @@
-// Default public server URL (updated after Railway deploy, or falls back to current origin in web browser)
-export const DEPLOYED_SERVER_URL = '';
+// Default public server URL (auto-used by Android/Electron; web browsers use current origin)
+export const DEPLOYED_SERVER_URL = 'https://scenecall-live.onrender.com';
 
 const STORAGE_KEY_SERVER_URL = 'scenecall_server_url';
 
